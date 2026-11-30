@@ -97,6 +97,9 @@ func (sk *PrivateKey) sign(message, context []byte, h crypto.Hash, rand []byte) 
 // signInternal implements the internal signing algorithm.
 // FIPS 205 Algorithm 19: slh_sign_internal
 func (sk *PrivateKey) signInternal(mPrefix, message, optRand []byte) ([]byte, error) {
+	c := newHashCtx(&sk.PublicKey, sk)
+	defer c.wipe()
+
 	sig := make([]byte, sk.params.sigSize)
 
 	// Generate randomizer R
@@ -104,14 +107,14 @@ func (sk *PrivateKey) signInternal(mPrefix, message, optRand []byte) ([]byte, er
 		// Deterministic: use PK.seed as randomizer
 		optRand = sk.PublicKey.seed[:sk.params.n]
 	}
-	sk.h.prfMsg(sk, optRand, mPrefix, message, sig)
+	c.h.prfMsg(c, optRand, mPrefix, message, sig)
 
 	R := sig[:sk.params.n]
 	sigRest := sig[sk.params.n:]
 
 	// Compute message digest
 	var digest [maxM]byte
-	sk.h.hMsg(&sk.PublicKey, R, mPrefix, message, digest[:])
+	c.h.hMsg(c, R, mPrefix, message, digest[:])
 
 	// Extract indices from digest
 	mdLen := sk.params.mdLen()
@@ -126,19 +129,19 @@ func (sk *PrivateKey) signInternal(mPrefix, message, optRand []byte) ([]byte, er
 	leafIdx := uint32(toInt(remaining[:leafIdxLen]) & sk.params.leafIdxMask())
 
 	// Sign with FORS
-	addr := sk.newAddr()
+	addr := c.newAddr()
 	addr.setTreeAddress(treeIdx)
 	addr.setTypeAndClear(adrsFORSTree)
 	addr.setKeyPairAddress(leafIdx)
 
-	sk.forsSign(md, addr, sigRest)
+	c.forsSign(md, addr, sigRest)
 
 	// Compute FORS public key
 	var pkFors [maxN]byte
-	sigRest = sk.forsPkFromSig(md, sigRest, addr, pkFors[:])
+	sigRest = c.forsPkFromSig(md, sigRest, addr, pkFors[:])
 
 	// Sign with hypertree
-	sk.htSign(pkFors[:sk.params.n], treeIdx, leafIdx, sigRest)
+	c.htSign(pkFors[:sk.params.n], treeIdx, leafIdx, sigRest)
 
 	return sig, nil
 }
@@ -181,6 +184,13 @@ func (pk *PublicKey) verify(signature, message, context []byte, h crypto.Hash) b
 // verifyInternal implements the internal verification algorithm.
 // FIPS 205 Algorithm 20: slh_verify_internal
 func (pk *PublicKey) verifyInternal(sig, mPrefix, message []byte) bool {
+	return newHashCtx(pk, nil).verify(sig, mPrefix, message)
+}
+
+// verify is the body of slh_verify_internal, run in the hashing context c.
+// It only uses the public key.
+func (c *hashCtx) verify(sig, mPrefix, message []byte) bool {
+	pk := c.pk
 	if len(sig) != pk.params.sigSize {
 		return false
 	}
@@ -189,7 +199,7 @@ func (pk *PublicKey) verifyInternal(sig, mPrefix, message []byte) bool {
 
 	// Compute message digest
 	var digest [maxM]byte
-	pk.h.hMsg(pk, R, mPrefix, message, digest[:])
+	c.h.hMsg(c, R, mPrefix, message, digest[:])
 
 	// Extract indices from digest
 	mdLen := pk.params.mdLen()
@@ -204,16 +214,16 @@ func (pk *PublicKey) verifyInternal(sig, mPrefix, message []byte) bool {
 	leafIdx := uint32(toInt(remaining[:leafIdxLen]) & pk.params.leafIdxMask())
 
 	// Verify FORS signature
-	addr := pk.newAddr()
+	addr := c.newAddr()
 	addr.setTreeAddress(treeIdx)
 	addr.setTypeAndClear(adrsFORSTree)
 	addr.setKeyPairAddress(leafIdx)
 
 	var pkFors [maxN]byte
-	sigRest = pk.forsPkFromSig(md, sigRest, addr, pkFors[:])
+	sigRest = c.forsPkFromSig(md, sigRest, addr, pkFors[:])
 
 	// Verify hypertree signature
-	return pk.htVerify(pkFors[:pk.params.n], sigRest, treeIdx, leafIdx)
+	return c.htVerify(pkFors[:pk.params.n], sigRest, treeIdx, leafIdx)
 }
 
 // toInt converts a big-endian byte slice to uint64

@@ -2,10 +2,8 @@ package slhdsa
 
 import (
 	"crypto"
-	"crypto/sha3"
 	"crypto/subtle"
 	"errors"
-	"hash"
 	"io"
 )
 
@@ -13,21 +11,24 @@ import (
 var _ crypto.Signer = (*PrivateKey)(nil)
 
 // PublicKey represents an SLH-DSA public key.
+//
+// A PublicKey is immutable once created and is safe for concurrent use by
+// multiple goroutines.
 type PublicKey struct {
 	params *Params
 	seed   [maxN]byte // PK.seed
 	root   [maxN]byte // PK.root
 
-	// Hash function state (internal, not serialized)
-	md        hash.Hash
-	mdBig     hash.Hash
-	mdBigFunc func() hash.Hash
-	shake     *sha3.SHAKE
-	h         hashFunc
-	newAddr   func() address
+	// Stateless hash function family and address constructor for the
+	// parameter set. All mutable hash state lives in a per-operation hashCtx.
+	h       hashFunc
+	newAddr func() address
 }
 
 // PrivateKey represents an SLH-DSA private key.
+//
+// A PrivateKey is immutable once created and is safe for concurrent use by
+// multiple goroutines, including concurrent use of the key returned by Public.
 type PrivateKey struct {
 	PublicKey
 	seed [maxN]byte // SK.seed
@@ -163,10 +164,13 @@ func NewPublicKey(params *Params, keyBytes []byte) (*PublicKey, error) {
 	return pk, nil
 }
 
-// computeRoot computes the root of the top XMSS tree
+// computeRoot computes the root of the top XMSS tree and stores it in sk.
+// It must only be called while sk is being constructed.
 func computeRoot(sk *PrivateKey) {
-	addr := sk.newAddr()
+	c := newHashCtx(&sk.PublicKey, sk)
+	defer c.wipe()
+	addr := c.newAddr()
 	addr.setLayerAddress(sk.params.d - 1)
 	tmpBuf := make([]byte, sk.params.n*sk.params.len)
-	sk.xmssNode(sk.root[:], tmpBuf, 0, sk.params.hPrime, addr)
+	c.xmssNode(sk.root[:], tmpBuf, 0, sk.params.hPrime, addr)
 }
