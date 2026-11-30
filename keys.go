@@ -37,7 +37,7 @@ type PrivateKey struct {
 
 // Params returns the parameter set used by this key.
 func (pk *PublicKey) Params() *Params {
-	return pk.params
+	return exportedParams(pk.params)
 }
 
 // Bytes returns the serialized public key (PK.seed || PK.root).
@@ -52,7 +52,7 @@ func (pk *PublicKey) Bytes() []byte {
 // It implements the crypto.PublicKey interface.
 func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	other, ok := x.(*PublicKey)
-	if !ok || pk.params != other.params {
+	if !ok || *pk.params != *other.params {
 		return false
 	}
 	return subtle.ConstantTimeCompare(pk.seed[:pk.params.n], other.seed[:pk.params.n]) == 1 &&
@@ -61,7 +61,7 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 
 // Params returns the parameter set used by this key.
 func (sk *PrivateKey) Params() *Params {
-	return sk.params
+	return exportedParams(sk.params)
 }
 
 // Bytes returns the serialized private key (SK.seed || SK.prf || PK.seed || PK.root).
@@ -82,7 +82,7 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 
 // Equal reports whether sk and other have the same value.
 func (sk *PrivateKey) Equal(other *PrivateKey) bool {
-	if sk.params != other.params {
+	if *sk.params != *other.params {
 		return false
 	}
 	return subtle.ConstantTimeCompare(sk.seed[:sk.params.n], other.seed[:sk.params.n]) == 1 &&
@@ -91,9 +91,11 @@ func (sk *PrivateKey) Equal(other *PrivateKey) bool {
 }
 
 // GenerateKey generates a new SLH-DSA key pair.
+// params must be one of the predefined parameter sets.
 func GenerateKey(rand io.Reader, params *Params) (*PrivateKey, error) {
-	if params == nil {
-		return nil, errors.New("slhdsa: nil params")
+	params, err := checkParams(params)
+	if err != nil {
+		return nil, err
 	}
 
 	sk := &PrivateKey{}
@@ -118,9 +120,11 @@ func GenerateKey(rand io.Reader, params *Params) (*PrivateKey, error) {
 
 // NewPrivateKey parses a serialized private key.
 // The key bytes must be: SK.seed || SK.prf || PK.seed || PK.root
+// params must be one of the predefined parameter sets.
 func NewPrivateKey(params *Params, keyBytes []byte) (*PrivateKey, error) {
-	if params == nil {
-		return nil, errors.New("slhdsa: nil params")
+	params, err := checkParams(params)
+	if err != nil {
+		return nil, err
 	}
 	if len(keyBytes) != int(4*params.n) {
 		return nil, errors.New("slhdsa: invalid private key length")
@@ -146,9 +150,11 @@ func NewPrivateKey(params *Params, keyBytes []byte) (*PrivateKey, error) {
 
 // NewPublicKey parses a serialized public key.
 // The key bytes must be: PK.seed || PK.root
+// params must be one of the predefined parameter sets.
 func NewPublicKey(params *Params, keyBytes []byte) (*PublicKey, error) {
-	if params == nil {
-		return nil, errors.New("slhdsa: nil params")
+	params, err := checkParams(params)
+	if err != nil {
+		return nil, err
 	}
 	if len(keyBytes) != int(2*params.n) {
 		return nil, errors.New("slhdsa: invalid public key length")

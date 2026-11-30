@@ -174,3 +174,136 @@ func TestPreHashMatchesTable(t *testing.T) {
 		}
 	}
 }
+
+// TestForgedParamsRejected checks that only the defined parameter sets are
+// accepted when creating keys (A2).
+func TestForgedParamsRejected(t *testing.T) {
+	tampered := *SHA2_128f
+	tampered.k = 1
+	renamed := *SHAKE_256s
+	renamed.name = "SLH-DSA-SHAKE-256x"
+
+	for name, p := range map[string]*Params{
+		"nil":      nil,
+		"zero":     {},
+		"tampered": &tampered,
+		"renamed":  &renamed,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if sk, err := GenerateKey(rand.Reader, p); err == nil || sk != nil {
+				t.Error("GenerateKey accepted the params")
+			}
+			if sk, err := p.GenerateKey(rand.Reader); err == nil || sk != nil {
+				t.Error("Params.GenerateKey accepted the params")
+			}
+			for _, n := range []int{0, 32, 64, 128} {
+				b := make([]byte, n)
+				if pk, err := NewPublicKey(p, b[:n/2]); err == nil || pk != nil {
+					t.Errorf("NewPublicKey accepted the params with %d key bytes", n/2)
+				}
+				if sk, err := NewPrivateKey(p, b); err == nil || sk != nil {
+					t.Errorf("NewPrivateKey accepted the params with %d key bytes", n)
+				}
+			}
+		})
+	}
+}
+
+// TestParamsTable checks the internal parameter table against the exported
+// variables.
+func TestParamsTable(t *testing.T) {
+	if len(paramSets) != len(paramsByName) {
+		t.Fatalf("paramSets has %d entries, paramsByName has %d", len(paramSets), len(paramsByName))
+	}
+	for i := range paramSets {
+		want := paramsByName[paramSets[i].name]
+		if want == nil || paramSetVars[i] != want || paramSets[i] != *want {
+			t.Errorf("paramSets[%d] (%s) does not match the exported parameter set", i, paramSets[i].name)
+		}
+		got, err := checkParams(want)
+		if err != nil || got != &paramSets[i] {
+			t.Errorf("checkParams(%s) = %p, %v", want, got, err)
+		}
+		if exportedParams(got) != want {
+			t.Errorf("exportedParams does not map %s back", want)
+		}
+	}
+}
+
+// TestParamsCopy checks that a copy of a parameter set is accepted, and that
+// keys made with it equal keys made with the exported variable.
+func TestParamsCopy(t *testing.T) {
+	for _, p := range []*Params{SHA2_128f, SHAKE_128f} {
+		cp := *p
+		sk := hardeningKey(t, p)
+
+		sk2, err := NewPrivateKey(&cp, sk.Bytes())
+		if err != nil {
+			t.Fatalf("NewPrivateKey with copied params: %v", err)
+		}
+		pk2, err := NewPublicKey(&cp, sk.PublicKey.Bytes())
+		if err != nil {
+			t.Fatalf("NewPublicKey with copied params: %v", err)
+		}
+		if !sk.Equal(sk2) || !sk2.Equal(sk) {
+			t.Error("private keys built from a params copy are not equal")
+		}
+		if !sk.PublicKey.Equal(pk2) || !pk2.Equal(sk.Public()) {
+			t.Error("public keys built from a params copy are not equal")
+		}
+		if sk.Params() != p || sk2.Params() != p || pk2.Params() != p {
+			t.Error("Params() does not return the exported parameter set")
+		}
+
+		// The key must not depend on the caller's copy after creation.
+		cp = Params{}
+		msg := []byte("message")
+		sig, err := sk2.Sign(nil, msg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !pk2.Verify(sig, msg, nil) || !sk.PublicKey.Verify(sig, msg, nil) {
+			t.Error("signature from a key built with a params copy does not verify")
+		}
+		if pk2.Verify(sig, []byte("other"), nil) {
+			t.Error("signature verifies for another message")
+		}
+	}
+}
+
+// TestParamsVarReassigned checks that reassigning or overwriting an exported
+// parameter set neither breaks existing keys nor admits a forged set.
+func TestParamsVarReassigned(t *testing.T) {
+	orig := SHA2_128f
+	saved := *orig
+	sk := hardeningKey(t, orig)
+	defer func() {
+		SHA2_128f = orig
+		*orig = saved
+	}()
+
+	*orig = Params{}
+	if _, err := GenerateKey(rand.Reader, SHA2_128f); err == nil {
+		t.Error("GenerateKey accepted an overwritten parameter set")
+	}
+	if _, err := NewPublicKey(SHA2_128f, nil); err == nil {
+		t.Error("NewPublicKey accepted an overwritten parameter set")
+	}
+	msg := []byte("message")
+	sig, err := sk.Sign(nil, msg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sig) != saved.sigSize || !sk.PublicKey.Verify(sig, msg, nil) {
+		t.Error("existing key was affected by overwriting its parameter set")
+	}
+	if sk.PublicKey.Verify(sig, []byte("other"), nil) {
+		t.Error("signature verifies for another message")
+	}
+	*orig = saved
+
+	SHA2_128f = &Params{}
+	if _, err := GenerateKey(rand.Reader, SHA2_128f); err == nil {
+		t.Error("GenerateKey accepted a reassigned parameter set")
+	}
+}

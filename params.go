@@ -5,7 +5,10 @@
 // It provides strong security guarantees against both classical and quantum attacks.
 package slhdsa
 
-import "io"
+import (
+	"errors"
+	"io"
+)
 
 // Internal constants for maximum buffer sizes
 const (
@@ -20,6 +23,8 @@ const (
 
 // Params defines the parameters for an SLH-DSA instance.
 // Use the predefined parameter sets like SHA2_128s, SHA2_128f, etc.
+// The zero value is not a valid parameter set and is rejected by
+// GenerateKey, NewPrivateKey and NewPublicKey.
 type Params struct {
 	name    string
 	isShake bool
@@ -121,6 +126,53 @@ var paramsByName = map[string]*Params{
 	"SLH-DSA-SHAKE-192f": SHAKE_192f,
 	"SLH-DSA-SHAKE-256s": SHAKE_256s,
 	"SLH-DSA-SHAKE-256f": SHAKE_256f,
+}
+
+// paramSets holds private copies of the parameter sets, in the same order as
+// paramSetVars. Keys point into this table rather than at the exported
+// variables, so they cannot be affected by a caller overwriting those, and a
+// Params value is only accepted if it equals one of these entries.
+var paramSets = [...]Params{
+	*SHA2_128s, *SHA2_128f, *SHA2_192s, *SHA2_192f, *SHA2_256s, *SHA2_256f,
+	*SHAKE_128s, *SHAKE_128f, *SHAKE_192s, *SHAKE_192f, *SHAKE_256s, *SHAKE_256f,
+}
+
+// paramSetVars holds the exported pointer for each entry of paramSets, as
+// initialized by this package.
+var paramSetVars = [len(paramSets)]*Params{
+	SHA2_128s, SHA2_128f, SHA2_192s, SHA2_192f, SHA2_256s, SHA2_256f,
+	SHAKE_128s, SHAKE_128f, SHAKE_192s, SHAKE_192f, SHAKE_256s, SHAKE_256f,
+}
+
+var (
+	errNilParams     = errors.New("slhdsa: nil params")
+	errUnknownParams = errors.New("slhdsa: params is not a defined parameter set")
+)
+
+// checkParams returns the paramSets entry equal to *p. It fails if p is nil
+// or is not one of the twelve parameter sets of FIPS 205, such as a zero
+// Params. A copy of a parameter set is accepted.
+func checkParams(p *Params) (*Params, error) {
+	if p == nil {
+		return nil, errNilParams
+	}
+	for i := range paramSets {
+		if *p == paramSets[i] {
+			return &paramSets[i], nil
+		}
+	}
+	return nil, errUnknownParams
+}
+
+// exportedParams maps a pointer into paramSets back to the corresponding
+// exported variable's original value. Other pointers are returned unchanged.
+func exportedParams(p *Params) *Params {
+	for i := range paramSets {
+		if p == &paramSets[i] {
+			return paramSetVars[i]
+		}
+	}
+	return p
 }
 
 // ParamsByName returns the parameter set for the given algorithm name.
