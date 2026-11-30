@@ -7,6 +7,9 @@ import (
 	"crypto/sha256"
 	"crypto/sha3"
 	"crypto/sha512"
+	"encoding/hex"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -425,5 +428,111 @@ func TestGenerateKeyNilRand(t *testing.T) {
 	}
 	if _, err := GenerateKey(nil, nil); err == nil {
 		t.Error("GenerateKey(nil, nil) succeeded")
+	}
+}
+
+// TestPrivateKeyFormatRedacted checks that formatting a private key does not
+// print SK.seed or SK.prf (A4).
+func TestPrivateKeyFormatRedacted(t *testing.T) {
+	type holder struct {
+		Name string
+		Ptr  *PrivateKey
+		Val  PrivateKey
+	}
+
+	for _, p := range []*Params{SHA2_128f, SHAKE_256f} {
+		sk := hardeningKey(t, p)
+		n := int(p.n)
+		seed, prf := sk.seed[:n], sk.prf[:n]
+
+		// Renderings of the secrets that reflection-based printing would
+		// produce: hex in both cases, and decimal byte lists with the
+		// separators of %v and %#v. Half of each secret is enough to match.
+		var secrets []string
+		for _, b := range [][]byte{seed, prf, seed[:n/2], seed[n/2:], prf[:n/2], prf[n/2:]} {
+			dec := fmt.Sprintf("%v", b)
+			goDec := fmt.Sprintf("%#v", [maxN]byte(append(b[:len(b):len(b)], make([]byte, maxN-len(b))...)))
+			secrets = append(secrets,
+				hex.EncodeToString(b),
+				strings.ToUpper(hex.EncodeToString(b)),
+				fmt.Sprintf("% x", b),
+				fmt.Sprintf("% X", b),
+				dec[1:len(dec)-1],
+				fmt.Sprintf("%q", b),
+			)
+			if i := strings.Index(goDec, "{"); i >= 0 {
+				j := i + 1 + len(b)*4
+				if j > len(goDec) {
+					j = len(goDec)
+				}
+				secrets = append(secrets, goDec[i+1:j])
+			}
+		}
+
+		values := map[string]any{
+			"pointer":        sk,
+			"value":          *sk,
+			"pointerpointer": &sk,
+			"slice":          []*PrivateKey{sk},
+			"valueslice":     []PrivateKey{*sk},
+			"map":            map[string]*PrivateKey{"k": sk},
+			"struct":         holder{"h", sk, *sk},
+			"structpointer":  &holder{"h", sk, *sk},
+			"signer":         crypto.Signer(sk),
+		}
+		verbs := []string{"%v", "%+v", "%#v", "%x", "%X", "% x", "%s", "%q", "%d", "%o", "%b", "%c", "%U", "%T"}
+
+		check := func(what, out string) {
+			t.Helper()
+			for _, s := range secrets {
+				if len(s) >= 16 && strings.Contains(out, s) {
+					t.Errorf("%s: %s leaks secret key material", p, what)
+					return
+				}
+			}
+		}
+		for name, v := range values {
+			for _, verb := range verbs {
+				check(name+" "+verb, fmt.Sprintf(verb, v))
+			}
+			check(name+" Sprint", fmt.Sprint(v))
+			check(name+" Sprintln", fmt.Sprintln(v))
+			check(name+" error", fmt.Errorf("key %v: %w", v, errDigestLength).Error())
+		}
+
+		for _, verb := range []string{"%v", "%+v", "%#v", "%x", "%s"} {
+			for name, v := range map[string]any{"pointer": sk, "value": *sk} {
+				out := fmt.Sprintf(verb, v)
+				if !strings.Contains(out, p.String()) || !strings.Contains(out, "redacted") {
+					t.Errorf("%s: %s %s = %q, want the parameter set name and a redaction marker", p, name, verb, out)
+				}
+			}
+		}
+
+		// Sanity check of the test itself: printing the raw fields is caught.
+		leaks := 0
+		for _, verb := range []string{"%v", "%+v", "%#v", "%x", "%X", "%s", "%q", "%d"} {
+			out := fmt.Sprintf(verb, struct{ a, b [maxN]byte }{sk.seed, sk.prf})
+			for _, s := range secrets {
+				if len(s) >= 16 && strings.Contains(out, s) {
+					leaks++
+					break
+				}
+			}
+		}
+		if leaks < 6 {
+			t.Errorf("%s: leak detection only caught %d of 8 raw renderings", p, leaks)
+		}
+	}
+
+	// Nil and zero-value keys must format without panicking.
+	var nilKey *PrivateKey
+	for _, verb := range []string{"%v", "%+v", "%#v", "%x", "%s"} {
+		if out := fmt.Sprintf(verb, nilKey); strings.Contains(out, "PANIC") {
+			t.Errorf("nil key with %s: %q", verb, out)
+		}
+		if out := fmt.Sprintf(verb, &PrivateKey{}); !strings.Contains(out, "redacted") {
+			t.Errorf("zero key with %s: %q", verb, out)
+		}
 	}
 }
