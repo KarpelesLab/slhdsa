@@ -174,6 +174,9 @@ func NewPrivateKey(params *Params, keyBytes []byte) (*PrivateKey, error) {
 	computeRoot(sk)
 
 	if subtle.ConstantTimeCompare(sk.root[:params.n], keyBytes[3*params.n:]) != 1 {
+		// Do not leave copies of the secrets behind in the discarded key.
+		clear(sk.seed[:])
+		clear(sk.prf[:])
 		return nil, errors.New("slhdsa: invalid private key (root mismatch)")
 	}
 

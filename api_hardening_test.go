@@ -536,3 +536,32 @@ func TestPrivateKeyFormatRedacted(t *testing.T) {
 		}
 	}
 }
+
+// TestNewPrivateKeyRootMismatch checks the error path of NewPrivateKey on
+// which the secret copies are cleared (A5): no key may be returned, and the
+// caller's buffer must be left alone.
+func TestNewPrivateKeyRootMismatch(t *testing.T) {
+	for _, p := range []*Params{SHA2_128f, SHAKE_128f} {
+		good := hardeningKey(t, p)
+		n := int(p.n)
+
+		// SK.prf (bytes n to 2n) does not enter the root computation.
+		for _, pos := range []int{0, n - 1, 2 * n, 3 * n, 4*n - 1} {
+			b := good.Bytes()
+			b[pos] ^= 0x01
+			in := bytes.Clone(b)
+			sk, err := NewPrivateKey(p, b)
+			if err == nil || sk != nil {
+				t.Errorf("%s: NewPrivateKey accepted a key with byte %d flipped", p, pos)
+			}
+			if !bytes.Equal(b, in) {
+				t.Errorf("%s: NewPrivateKey modified its input", p)
+			}
+		}
+
+		sk, err := NewPrivateKey(p, good.Bytes())
+		if err != nil || !sk.Equal(good) {
+			t.Errorf("%s: NewPrivateKey rejected a valid key: %v", p, err)
+		}
+	}
+}
