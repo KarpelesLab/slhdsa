@@ -8,6 +8,7 @@ package slhdsa
 import (
 	"errors"
 	"io"
+	"strconv"
 )
 
 // Internal constants for maximum buffer sizes
@@ -21,11 +22,39 @@ const (
 	maxContextLen = 255 // Maximum context length for signing
 )
 
-// Params defines the parameters for an SLH-DSA instance.
-// Use the predefined parameter sets like SHA2_128s, SHA2_128f, etc.
-// The zero value is not a valid parameter set and is rejected by
-// GenerateKey, NewPrivateKey and NewPublicKey.
-type Params struct {
+// Params identifies one of the twelve SLH-DSA parameter sets of FIPS 205.
+// Use the predefined constants such as SHA2_128s or SHAKE_256f.
+//
+// The zero value, and any value other than those constants, is not a valid
+// parameter set and is rejected by GenerateKey, NewPrivateKey and
+// NewPublicKey.
+type Params uint8
+
+// Predefined parameter sets following FIPS 205.
+// The naming convention is: HashFunction_SecurityLevel[s|f]
+// - s = small signatures (slower signing)
+// - f = fast signing (larger signatures)
+const (
+	// SHA2-based parameter sets
+	SHA2_128s Params = iota + 1
+	SHA2_128f
+	SHA2_192s
+	SHA2_192f
+	SHA2_256s
+	SHA2_256f
+
+	// SHAKE-based parameter sets
+	SHAKE_128s
+	SHAKE_128f
+	SHAKE_192s
+	SHAKE_192f
+	SHAKE_256s
+	SHAKE_256f
+)
+
+// paramSet holds the numeric parameters of an SLH-DSA instance.
+type paramSet struct {
+	id      Params
 	name    string
 	isShake bool
 	n       uint32 // Security parameter (hash output size in bytes): 16, 24, or 32
@@ -42,192 +71,168 @@ type Params struct {
 	skSize  int    // Private key size in bytes
 }
 
-// Predefined parameter sets following FIPS 205.
-// The naming convention is: HashFunction_SecurityLevel[s|f]
-// - s = small signatures (slower signing)
-// - f = fast signing (larger signatures)
-var (
-	// SHA2-based parameter sets
-	SHA2_128s = &Params{
-		name: "SLH-DSA-SHA2-128s", isShake: false,
+// paramSets is indexed by Params value minus one.
+var paramSets = [...]paramSet{
+	{
+		id: SHA2_128s, name: "SLH-DSA-SHA2-128s", isShake: false,
 		n: 16, h: 63, d: 7, hPrime: 9, a: 12, k: 14, m: 30, w: 16, len: 35,
 		sigSize: 7856, pkSize: 32, skSize: 64,
-	}
-	SHA2_128f = &Params{
-		name: "SLH-DSA-SHA2-128f", isShake: false,
+	},
+	{
+		id: SHA2_128f, name: "SLH-DSA-SHA2-128f", isShake: false,
 		n: 16, h: 66, d: 22, hPrime: 3, a: 6, k: 33, m: 34, w: 16, len: 35,
 		sigSize: 17088, pkSize: 32, skSize: 64,
-	}
-	SHA2_192s = &Params{
-		name: "SLH-DSA-SHA2-192s", isShake: false,
+	},
+	{
+		id: SHA2_192s, name: "SLH-DSA-SHA2-192s", isShake: false,
 		n: 24, h: 63, d: 7, hPrime: 9, a: 14, k: 17, m: 39, w: 16, len: 51,
 		sigSize: 16224, pkSize: 48, skSize: 96,
-	}
-	SHA2_192f = &Params{
-		name: "SLH-DSA-SHA2-192f", isShake: false,
+	},
+	{
+		id: SHA2_192f, name: "SLH-DSA-SHA2-192f", isShake: false,
 		n: 24, h: 66, d: 22, hPrime: 3, a: 8, k: 33, m: 42, w: 16, len: 51,
 		sigSize: 35664, pkSize: 48, skSize: 96,
-	}
-	SHA2_256s = &Params{
-		name: "SLH-DSA-SHA2-256s", isShake: false,
+	},
+	{
+		id: SHA2_256s, name: "SLH-DSA-SHA2-256s", isShake: false,
 		n: 32, h: 64, d: 8, hPrime: 8, a: 14, k: 22, m: 47, w: 16, len: 67,
 		sigSize: 29792, pkSize: 64, skSize: 128,
-	}
-	SHA2_256f = &Params{
-		name: "SLH-DSA-SHA2-256f", isShake: false,
+	},
+	{
+		id: SHA2_256f, name: "SLH-DSA-SHA2-256f", isShake: false,
 		n: 32, h: 68, d: 17, hPrime: 4, a: 9, k: 35, m: 49, w: 16, len: 67,
 		sigSize: 49856, pkSize: 64, skSize: 128,
-	}
-
-	// SHAKE-based parameter sets
-	SHAKE_128s = &Params{
-		name: "SLH-DSA-SHAKE-128s", isShake: true,
+	},
+	{
+		id: SHAKE_128s, name: "SLH-DSA-SHAKE-128s", isShake: true,
 		n: 16, h: 63, d: 7, hPrime: 9, a: 12, k: 14, m: 30, w: 16, len: 35,
 		sigSize: 7856, pkSize: 32, skSize: 64,
-	}
-	SHAKE_128f = &Params{
-		name: "SLH-DSA-SHAKE-128f", isShake: true,
+	},
+	{
+		id: SHAKE_128f, name: "SLH-DSA-SHAKE-128f", isShake: true,
 		n: 16, h: 66, d: 22, hPrime: 3, a: 6, k: 33, m: 34, w: 16, len: 35,
 		sigSize: 17088, pkSize: 32, skSize: 64,
-	}
-	SHAKE_192s = &Params{
-		name: "SLH-DSA-SHAKE-192s", isShake: true,
+	},
+	{
+		id: SHAKE_192s, name: "SLH-DSA-SHAKE-192s", isShake: true,
 		n: 24, h: 63, d: 7, hPrime: 9, a: 14, k: 17, m: 39, w: 16, len: 51,
 		sigSize: 16224, pkSize: 48, skSize: 96,
-	}
-	SHAKE_192f = &Params{
-		name: "SLH-DSA-SHAKE-192f", isShake: true,
+	},
+	{
+		id: SHAKE_192f, name: "SLH-DSA-SHAKE-192f", isShake: true,
 		n: 24, h: 66, d: 22, hPrime: 3, a: 8, k: 33, m: 42, w: 16, len: 51,
 		sigSize: 35664, pkSize: 48, skSize: 96,
-	}
-	SHAKE_256s = &Params{
-		name: "SLH-DSA-SHAKE-256s", isShake: true,
+	},
+	{
+		id: SHAKE_256s, name: "SLH-DSA-SHAKE-256s", isShake: true,
 		n: 32, h: 64, d: 8, hPrime: 8, a: 14, k: 22, m: 47, w: 16, len: 67,
 		sigSize: 29792, pkSize: 64, skSize: 128,
-	}
-	SHAKE_256f = &Params{
-		name: "SLH-DSA-SHAKE-256f", isShake: true,
+	},
+	{
+		id: SHAKE_256f, name: "SLH-DSA-SHAKE-256f", isShake: true,
 		n: 32, h: 68, d: 17, hPrime: 4, a: 9, k: 35, m: 49, w: 16, len: 67,
 		sigSize: 49856, pkSize: 64, skSize: 128,
+	},
+}
+
+var errUnknownParams = errors.New("slhdsa: params is not a defined parameter set")
+
+// set returns the parameters for p, or nil if p is not a defined parameter set.
+func (p Params) set() *paramSet {
+	if p < 1 || int(p) > len(paramSets) {
+		return nil
 	}
-)
-
-// paramsByName maps algorithm names to parameter sets
-var paramsByName = map[string]*Params{
-	"SLH-DSA-SHA2-128s":  SHA2_128s,
-	"SLH-DSA-SHA2-128f":  SHA2_128f,
-	"SLH-DSA-SHA2-192s":  SHA2_192s,
-	"SLH-DSA-SHA2-192f":  SHA2_192f,
-	"SLH-DSA-SHA2-256s":  SHA2_256s,
-	"SLH-DSA-SHA2-256f":  SHA2_256f,
-	"SLH-DSA-SHAKE-128s": SHAKE_128s,
-	"SLH-DSA-SHAKE-128f": SHAKE_128f,
-	"SLH-DSA-SHAKE-192s": SHAKE_192s,
-	"SLH-DSA-SHAKE-192f": SHAKE_192f,
-	"SLH-DSA-SHAKE-256s": SHAKE_256s,
-	"SLH-DSA-SHAKE-256f": SHAKE_256f,
+	return &paramSets[p-1]
 }
 
-// paramSets holds private copies of the parameter sets, in the same order as
-// paramSetVars. Keys point into this table rather than at the exported
-// variables, so they cannot be affected by a caller overwriting those, and a
-// Params value is only accepted if it equals one of these entries.
-var paramSets = [...]Params{
-	*SHA2_128s, *SHA2_128f, *SHA2_192s, *SHA2_192f, *SHA2_256s, *SHA2_256f,
-	*SHAKE_128s, *SHAKE_128f, *SHAKE_192s, *SHAKE_192f, *SHAKE_256s, *SHAKE_256f,
-}
-
-// paramSetVars holds the exported pointer for each entry of paramSets, as
-// initialized by this package.
-var paramSetVars = [len(paramSets)]*Params{
-	SHA2_128s, SHA2_128f, SHA2_192s, SHA2_192f, SHA2_256s, SHA2_256f,
-	SHAKE_128s, SHAKE_128f, SHAKE_192s, SHAKE_192f, SHAKE_256s, SHAKE_256f,
-}
-
-var (
-	errNilParams     = errors.New("slhdsa: nil params")
-	errUnknownParams = errors.New("slhdsa: params is not a defined parameter set")
-)
-
-// checkParams returns the paramSets entry equal to *p. It fails if p is nil
-// or is not one of the twelve parameter sets of FIPS 205, such as a zero
-// Params. A copy of a parameter set is accepted.
-func checkParams(p *Params) (*Params, error) {
-	if p == nil {
-		return nil, errNilParams
+// checkParams returns the parameters for p, or an error if p is not one of
+// the twelve parameter sets of FIPS 205.
+func checkParams(p Params) (*paramSet, error) {
+	ps := p.set()
+	if ps == nil {
+		return nil, errUnknownParams
 	}
+	return ps, nil
+}
+
+// ParamsByName returns the parameter set for the given algorithm name, such
+// as "SLH-DSA-SHA2-128s". The boolean is false if the name is not recognized.
+func ParamsByName(name string) (Params, bool) {
 	for i := range paramSets {
-		if *p == paramSets[i] {
-			return &paramSets[i], nil
+		if paramSets[i].name == name {
+			return paramSets[i].id, true
 		}
 	}
-	return nil, errUnknownParams
+	return 0, false
 }
 
-// exportedParams maps a pointer into paramSets back to the corresponding
-// exported variable's original value. Other pointers are returned unchanged.
-func exportedParams(p *Params) *Params {
-	for i := range paramSets {
-		if p == &paramSets[i] {
-			return paramSetVars[i]
-		}
+// Valid reports whether p is one of the defined parameter sets.
+func (p Params) Valid() bool {
+	return p.set() != nil
+}
+
+// String returns the algorithm name, such as "SLH-DSA-SHA2-128s".
+func (p Params) String() string {
+	if ps := p.set(); ps != nil {
+		return ps.name
 	}
-	return p
-}
-
-// ParamsByName returns the parameter set for the given algorithm name.
-// Returns nil if the name is not recognized.
-func ParamsByName(name string) *Params {
-	return paramsByName[name]
-}
-
-// String returns the algorithm name.
-func (p *Params) String() string {
-	return p.name
+	return "slhdsa.Params(" + strconv.Itoa(int(p)) + ")"
 }
 
 // SignatureSize returns the size of signatures in bytes.
-func (p *Params) SignatureSize() int {
-	return p.sigSize
+// It returns 0 if p is not a defined parameter set.
+func (p Params) SignatureSize() int {
+	if ps := p.set(); ps != nil {
+		return ps.sigSize
+	}
+	return 0
 }
 
 // PublicKeySize returns the size of public keys in bytes.
-func (p *Params) PublicKeySize() int {
-	return p.pkSize
+// It returns 0 if p is not a defined parameter set.
+func (p Params) PublicKeySize() int {
+	if ps := p.set(); ps != nil {
+		return ps.pkSize
+	}
+	return 0
 }
 
 // PrivateKeySize returns the size of private keys in bytes.
-func (p *Params) PrivateKeySize() int {
-	return p.skSize
+// It returns 0 if p is not a defined parameter set.
+func (p Params) PrivateKeySize() int {
+	if ps := p.set(); ps != nil {
+		return ps.skSize
+	}
+	return 0
 }
 
 // GenerateKey generates a new key pair using the provided random source.
 // If rand is nil, crypto/rand.Reader is used.
-func (p *Params) GenerateKey(rand io.Reader) (*PrivateKey, error) {
+func (p Params) GenerateKey(rand io.Reader) (*PrivateKey, error) {
 	return GenerateKey(rand, p)
 }
 
 // mdLen returns the message digest length for FORS
-func (p *Params) mdLen() int {
+func (p *paramSet) mdLen() int {
 	return int(p.k*p.a+7) >> 3
 }
 
 // treeIdxLen returns the byte length needed for tree index
-func (p *Params) treeIdxLen() int {
+func (p *paramSet) treeIdxLen() int {
 	return int(p.h-p.hPrime+7) >> 3
 }
 
 // treeIdxMask returns the bitmask for tree index
-func (p *Params) treeIdxMask() uint64 {
+func (p *paramSet) treeIdxMask() uint64 {
 	return (1 << (p.h - p.hPrime)) - 1
 }
 
 // leafIdxLen returns the byte length needed for leaf index
-func (p *Params) leafIdxLen() int {
+func (p *paramSet) leafIdxLen() int {
 	return int(p.hPrime+7) >> 3
 }
 
 // leafIdxMask returns the bitmask for leaf index
-func (p *Params) leafIdxMask() uint64 {
+func (p *paramSet) leafIdxMask() uint64 {
 	return (1 << p.hPrime) - 1
 }

@@ -10,7 +10,7 @@ import (
 // simulated by corrupting PK.root inside the private key after construction,
 // which NewPrivateKey would normally reject.
 func TestSignRejectsInconsistentSignature(t *testing.T) {
-	for _, p := range []*Params{SHA2_128f, SHAKE_128f} {
+	for _, p := range []Params{SHA2_128f, SHAKE_128f} {
 		t.Run(p.String(), func(t *testing.T) {
 			sk, err := GenerateKey(rand.Reader, p)
 			if err != nil {

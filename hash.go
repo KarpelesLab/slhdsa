@@ -13,7 +13,7 @@ import (
 // no mutable state and are safe for concurrent use. A hashCtx must not be
 // shared between goroutines.
 type hashCtx struct {
-	params *Params
+	params *paramSet
 	pk     *PublicKey
 	sk     *PrivateKey // nil for public-key-only operations
 	h      hashFunc
@@ -235,7 +235,7 @@ func mgf1(seeds [][]byte, h hash.Hash, out []byte) {
 
 // initKeyHash selects the (stateless) hash function family and address format
 // for a key based on its parameter set.
-func initKeyHash(params *Params, pk *PublicKey) {
+func initKeyHash(params *paramSet, pk *PublicKey) {
 	if params.isShake {
 		pk.h = shakeHash{}
 		pk.newAddr = func() address { return &adrs32{} }

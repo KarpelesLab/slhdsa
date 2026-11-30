@@ -19,7 +19,7 @@ const (
 
 // concurrencyParams are fast parameter sets covering SHA-256 only (n=16),
 // SHA-256 + SHA-512 (n=24) and SHAKE.
-var concurrencyParams = []*Params{SHA2_128f, SHA2_192f, SHAKE_128f}
+var concurrencyParams = []Params{SHA2_128f, SHA2_192f, SHAKE_128f}
 
 // runConcurrently runs fn in concurrencyGoroutines goroutines released at
 // the same time, and reports the errors they return.

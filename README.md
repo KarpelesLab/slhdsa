@@ -175,6 +175,22 @@ sk, err := slhdsa.NewPrivateKey(slhdsa.SHA2_128f, skBytes)
 pk, err := slhdsa.NewPublicKey(slhdsa.SHA2_128f, pkBytes)
 ```
 
+A parameter set can also be looked up by its FIPS 205 name:
+
+```go
+params, ok := slhdsa.ParamsByName("SLH-DSA-SHA2-128f")
+```
+
+### Destroying a Private Key
+
+```go
+sk.Destroy()
+```
+
+`Destroy` zeroes the secret key material; the key can no longer sign, while its
+public key stays usable. It must not be called while another goroutine is using
+the key.
+
 ## License
 
 MIT License - see [LICENSE](LICENSE) file.

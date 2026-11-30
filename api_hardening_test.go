@@ -14,7 +14,7 @@ import (
 )
 
 // hardeningKey generates a key for the given parameter set.
-func hardeningKey(t *testing.T, p *Params) *PrivateKey {
+func hardeningKey(t *testing.T, p Params) *PrivateKey {
 	t.Helper()
 	sk, err := GenerateKey(rand.Reader, p)
 	if err != nil {
@@ -49,7 +49,7 @@ func TestSignMessageHashesMessage(t *testing.T) {
 	// Sign would accept as digests.
 	lengths := []int{0, 1, 31, 32, 33, 64, 1000}
 
-	for _, p := range []*Params{SHA2_128f, SHAKE_128f} {
+	for _, p := range []Params{SHA2_128f, SHAKE_128f} {
 		sk := hardeningKey(t, p)
 		pk := sk.Public().(*PublicKey)
 		for _, hc := range hashes {
@@ -181,18 +181,20 @@ func TestPreHashMatchesTable(t *testing.T) {
 // TestForgedParamsRejected checks that only the defined parameter sets are
 // accepted when creating keys (A2).
 func TestForgedParamsRejected(t *testing.T) {
-	tampered := *SHA2_128f
-	tampered.k = 1
-	renamed := *SHAKE_256s
-	renamed.name = "SLH-DSA-SHAKE-256x"
-
-	for name, p := range map[string]*Params{
-		"nil":      nil,
-		"zero":     {},
-		"tampered": &tampered,
-		"renamed":  &renamed,
+	for name, p := range map[string]Params{
+		"zero":       0,
+		"past last":  SHAKE_256f + 1,
+		"max":        255,
+		"conversion": Params(100),
 	} {
 		t.Run(name, func(t *testing.T) {
+			if p.Valid() {
+				t.Error("Valid reports true")
+			}
+			if p.SignatureSize() != 0 || p.PublicKeySize() != 0 || p.PrivateKeySize() != 0 {
+				t.Error("sizes of an undefined parameter set are not zero")
+			}
+			_ = p.String() // must not panic
 			if sk, err := GenerateKey(rand.Reader, p); err == nil || sk != nil {
 				t.Error("GenerateKey accepted the params")
 			}
@@ -213,101 +215,130 @@ func TestForgedParamsRejected(t *testing.T) {
 }
 
 // TestParamsTable checks the internal parameter table against the exported
-// variables.
+// constants.
 func TestParamsTable(t *testing.T) {
-	if len(paramSets) != len(paramsByName) {
-		t.Fatalf("paramSets has %d entries, paramsByName has %d", len(paramSets), len(paramsByName))
+	if len(paramSets) != 12 || int(SHAKE_256f) != len(paramSets) {
+		t.Fatalf("paramSets has %d entries, last constant is %d", len(paramSets), SHAKE_256f)
 	}
-	for i := range paramSets {
-		want := paramsByName[paramSets[i].name]
-		if want == nil || paramSetVars[i] != want || paramSets[i] != *want {
-			t.Errorf("paramSets[%d] (%s) does not match the exported parameter set", i, paramSets[i].name)
+	names := map[Params]string{
+		SHA2_128s: "SLH-DSA-SHA2-128s", SHA2_128f: "SLH-DSA-SHA2-128f",
+		SHA2_192s: "SLH-DSA-SHA2-192s", SHA2_192f: "SLH-DSA-SHA2-192f",
+		SHA2_256s: "SLH-DSA-SHA2-256s", SHA2_256f: "SLH-DSA-SHA2-256f",
+		SHAKE_128s: "SLH-DSA-SHAKE-128s", SHAKE_128f: "SLH-DSA-SHAKE-128f",
+		SHAKE_192s: "SLH-DSA-SHAKE-192s", SHAKE_192f: "SLH-DSA-SHAKE-192f",
+		SHAKE_256s: "SLH-DSA-SHAKE-256s", SHAKE_256f: "SLH-DSA-SHAKE-256f",
+	}
+	if len(names) != len(paramSets) {
+		t.Fatalf("%d distinct constants, want %d", len(names), len(paramSets))
+	}
+	for p, name := range names {
+		ps, err := checkParams(p)
+		if err != nil {
+			t.Errorf("checkParams(%d): %v", p, err)
+			continue
 		}
-		got, err := checkParams(want)
-		if err != nil || got != &paramSets[i] {
-			t.Errorf("checkParams(%s) = %p, %v", want, got, err)
+		if ps.id != p || ps.name != name || p.String() != name || !p.Valid() {
+			t.Errorf("table entry for %s is {id: %d, name: %s}", name, ps.id, ps.name)
 		}
-		if exportedParams(got) != want {
-			t.Errorf("exportedParams does not map %s back", want)
+		if got, ok := ParamsByName(name); !ok || got != p {
+			t.Errorf("ParamsByName(%s) = %d, %v", name, got, ok)
 		}
+		if p.SignatureSize() != ps.sigSize || p.PublicKeySize() != int(2*ps.n) || p.PrivateKeySize() != int(4*ps.n) {
+			t.Errorf("%s: inconsistent sizes", name)
+		}
+		if ps.isShake != (p >= SHAKE_128s) {
+			t.Errorf("%s: isShake = %v", name, ps.isShake)
+		}
+	}
+	if p, ok := ParamsByName("SLH-DSA-SHA2-128x"); ok || p != 0 {
+		t.Errorf("ParamsByName of an unknown name = %d, %v", p, ok)
 	}
 }
 
-// TestParamsCopy checks that a copy of a parameter set is accepted, and that
-// keys made with it equal keys made with the exported variable.
-func TestParamsCopy(t *testing.T) {
-	for _, p := range []*Params{SHA2_128f, SHAKE_128f} {
-		cp := *p
+// TestKeyParams checks that keys report the parameter set they were made with.
+func TestKeyParams(t *testing.T) {
+	for _, p := range []Params{SHA2_128f, SHAKE_128f} {
 		sk := hardeningKey(t, p)
-
-		sk2, err := NewPrivateKey(&cp, sk.Bytes())
-		if err != nil {
-			t.Fatalf("NewPrivateKey with copied params: %v", err)
-		}
-		pk2, err := NewPublicKey(&cp, sk.PublicKey.Bytes())
-		if err != nil {
-			t.Fatalf("NewPublicKey with copied params: %v", err)
-		}
-		if !sk.Equal(sk2) || !sk2.Equal(sk) {
-			t.Error("private keys built from a params copy are not equal")
-		}
-		if !sk.PublicKey.Equal(pk2) || !pk2.Equal(sk.Public()) {
-			t.Error("public keys built from a params copy are not equal")
-		}
-		if sk.Params() != p || sk2.Params() != p || pk2.Params() != p {
-			t.Error("Params() does not return the exported parameter set")
-		}
-
-		// The key must not depend on the caller's copy after creation.
-		cp = Params{}
-		msg := []byte("message")
-		sig, err := sk2.Sign(nil, msg, nil)
+		pk, err := NewPublicKey(p, sk.PublicKey.Bytes())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !pk2.Verify(sig, msg, nil) || !sk.PublicKey.Verify(sig, msg, nil) {
-			t.Error("signature from a key built with a params copy does not verify")
-		}
-		if pk2.Verify(sig, []byte("other"), nil) {
-			t.Error("signature verifies for another message")
+		if sk.Params() != p || pk.Params() != p {
+			t.Error("Params() does not return the parameter set of the key")
 		}
 	}
 }
 
-// TestParamsVarReassigned checks that reassigning or overwriting an exported
-// parameter set neither breaks existing keys nor admits a forged set.
-func TestParamsVarReassigned(t *testing.T) {
-	orig := SHA2_128f
-	saved := *orig
-	sk := hardeningKey(t, orig)
-	defer func() {
-		SHA2_128f = orig
-		*orig = saved
-	}()
+// TestEqualInterfaces checks that the Equal methods have the signatures the
+// standard library key types use, and reject values of other types.
+func TestEqualInterfaces(t *testing.T) {
+	sk := hardeningKey(t, SHA2_128f)
+	var _ interface{ Equal(crypto.PublicKey) bool } = sk.Public().(*PublicKey)
+	var _ interface{ Equal(crypto.PrivateKey) bool } = sk
 
-	*orig = Params{}
-	if _, err := GenerateKey(rand.Reader, SHA2_128f); err == nil {
-		t.Error("GenerateKey accepted an overwritten parameter set")
-	}
-	if _, err := NewPublicKey(SHA2_128f, nil); err == nil {
-		t.Error("NewPublicKey accepted an overwritten parameter set")
-	}
-	msg := []byte("message")
-	sig, err := sk.Sign(nil, msg, nil)
+	sk2, err := NewPrivateKey(SHA2_128f, sk.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sig) != saved.sigSize || !sk.PublicKey.Verify(sig, msg, nil) {
-		t.Error("existing key was affected by overwriting its parameter set")
+	if !sk.Equal(sk2) || !sk.Equal(crypto.PrivateKey(sk2)) {
+		t.Error("equal private keys reported as different")
 	}
-	if sk.PublicKey.Verify(sig, []byte("other"), nil) {
-		t.Error("signature verifies for another message")
+	other := hardeningKey(t, SHA2_128f)
+	if sk.Equal(other) {
+		t.Error("different private keys reported as equal")
 	}
-	*orig = saved
+	for _, x := range []crypto.PrivateKey{nil, (*PrivateKey)(nil), *sk, sk.Public(), sk.Bytes(), "key"} {
+		if sk.Equal(x) {
+			t.Errorf("Equal(%T) = true", x)
+		}
+	}
+}
 
-	SHA2_128f = &Params{}
-	if _, err := GenerateKey(rand.Reader, SHA2_128f); err == nil {
-		t.Error("GenerateKey accepted a reassigned parameter set")
+// TestDestroy checks that Destroy clears the secrets and disables the key.
+func TestDestroy(t *testing.T) {
+	(*PrivateKey)(nil).Destroy() // must not panic
+
+	for _, p := range []Params{SHA2_128f, SHAKE_128f} {
+		sk := hardeningKey(t, p)
+		same, err := NewPrivateKey(p, sk.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub := sk.Public().(*PublicKey)
+		pubBytes := pub.Bytes()
+		msg := []byte("message")
+		sig, err := sk.Sign(nil, msg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		sk.Destroy()
+		sk.Destroy() // idempotent
+
+		if sk.seed != [maxN]byte{} || sk.prf != [maxN]byte{} {
+			t.Error("secret key material was not cleared")
+		}
+		if s, err := sk.Sign(nil, msg, nil); err == nil || s != nil {
+			t.Error("Sign succeeded on a destroyed key")
+		}
+		if s, err := sk.Sign(rand.Reader, make([]byte, 32), crypto.SHA256); err == nil || s != nil {
+			t.Error("pre-hash Sign succeeded on a destroyed key")
+		}
+		if s, err := sk.SignMessage(nil, msg, crypto.SHA256); err == nil || s != nil {
+			t.Error("SignMessage succeeded on a destroyed key")
+		}
+		if sk.Bytes() != nil {
+			t.Error("Bytes returned data for a destroyed key")
+		}
+		if sk.Equal(sk) || sk.Equal(same) || same.Equal(sk) {
+			t.Error("destroyed key compares equal")
+		}
+		if sk.Params() != p {
+			t.Error("Params changed after Destroy")
+		}
+		if !bytes.Equal(pub.Bytes(), pubBytes) || !pub.Verify(sig, msg, nil) {
+			t.Error("public key is not usable after Destroy")
+		}
 	}
 }
 
@@ -340,8 +371,8 @@ func TestZeroValueKeys(t *testing.T) {
 			if b := pk.Bytes(); b != nil {
 				t.Errorf("Bytes = %x, want nil", b)
 			}
-			if p := pk.Params(); p != nil {
-				t.Errorf("Params = %v, want nil", p)
+			if p := pk.Params(); p != 0 {
+				t.Errorf("Params = %v, want 0", p)
 			}
 			if pk.Equal(pk) || pk.Equal(goodPub) || goodPub.Equal(pk) {
 				t.Error("Equal returned true")
@@ -375,8 +406,8 @@ func TestZeroValueKeys(t *testing.T) {
 			if b := sk.Bytes(); b != nil {
 				t.Errorf("Bytes returned %d bytes, want nil", len(b))
 			}
-			if p := sk.Params(); p != nil {
-				t.Errorf("Params = %v, want nil", p)
+			if p := sk.Params(); p != 0 {
+				t.Errorf("Params = %v, want 0", p)
 			}
 			if sk.Equal(sk) || sk.Equal(nil) || sk.Equal(&PrivateKey{}) || sk.Equal(good) || good.Equal(sk) {
 				t.Error("Equal returned true")
@@ -410,7 +441,7 @@ func TestGenerateKeyNilRand(t *testing.T) {
 	if sk1.Equal(sk2) || bytes.Equal(sk1.Bytes(), sk2.Bytes()) {
 		t.Fatal("two generated keys are identical")
 	}
-	n := int(SHAKE_128f.n)
+	n := int(SHAKE_128f.set().n)
 	b := sk1.Bytes()
 	zero := make([]byte, n)
 	for i := 0; i < 4; i++ {
@@ -426,8 +457,8 @@ func TestGenerateKeyNilRand(t *testing.T) {
 	if !sk1.PublicKey.Verify(sig, msg, nil) {
 		t.Error("signature from a key generated with a nil reader does not verify")
 	}
-	if _, err := GenerateKey(nil, nil); err == nil {
-		t.Error("GenerateKey(nil, nil) succeeded")
+	if _, err := GenerateKey(nil, 0); err == nil {
+		t.Error("GenerateKey(nil, 0) succeeded")
 	}
 }
 
@@ -440,9 +471,9 @@ func TestPrivateKeyFormatRedacted(t *testing.T) {
 		Val  PrivateKey
 	}
 
-	for _, p := range []*Params{SHA2_128f, SHAKE_256f} {
+	for _, p := range []Params{SHA2_128f, SHAKE_256f} {
 		sk := hardeningKey(t, p)
-		n := int(p.n)
+		n := int(p.set().n)
 		seed, prf := sk.seed[:n], sk.prf[:n]
 
 		// Renderings of the secrets that reflection-based printing would
@@ -541,9 +572,9 @@ func TestPrivateKeyFormatRedacted(t *testing.T) {
 // which the secret copies are cleared (A5): no key may be returned, and the
 // caller's buffer must be left alone.
 func TestNewPrivateKeyRootMismatch(t *testing.T) {
-	for _, p := range []*Params{SHA2_128f, SHAKE_128f} {
+	for _, p := range []Params{SHA2_128f, SHAKE_128f} {
 		good := hardeningKey(t, p)
-		n := int(p.n)
+		n := int(p.set().n)
 
 		// SK.prf (bytes n to 2n) does not enter the root computation.
 		for _, pos := range []int{0, n - 1, 2 * n, 3 * n, 4*n - 1} {

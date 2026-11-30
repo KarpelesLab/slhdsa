@@ -173,8 +173,8 @@ func TestKeyGen(t *testing.T) {
 	}
 
 	for _, group := range promptGroups {
-		params := ParamsByName(group.ParameterSet)
-		if params == nil {
+		params, ok := ParamsByName(group.ParameterSet)
+		if !ok {
 			t.Errorf("Unsupported parameter set: %s", group.ParameterSet)
 			continue
 		}
@@ -194,11 +194,11 @@ func TestKeyGen(t *testing.T) {
 				expectedPk := mustHex(result.Pk)
 
 				// Build key bytes and parse
-				keyBytes := make([]byte, 0, 4*params.n)
+				keyBytes := make([]byte, 0, 4*params.set().n)
 				keyBytes = append(keyBytes, skSeed...)
 				keyBytes = append(keyBytes, skPrf...)
 				keyBytes = append(keyBytes, pkSeed...)
-				keyBytes = append(keyBytes, expectedSk[3*params.n:]...) // root from expected
+				keyBytes = append(keyBytes, expectedSk[3*params.set().n:]...) // root from expected
 
 				sk, err := NewPrivateKey(params, keyBytes)
 				if err != nil {
@@ -320,8 +320,8 @@ func TestSigGen(t *testing.T) {
 	}
 
 	for _, group := range promptGroups {
-		params := ParamsByName(group.ParameterSet)
-		if params == nil {
+		params, ok := ParamsByName(group.ParameterSet)
+		if !ok {
 			t.Errorf("Unsupported parameter set: %s", group.ParameterSet)
 			continue
 		}
@@ -414,8 +414,8 @@ func TestSigVer(t *testing.T) {
 	}
 
 	for _, group := range promptGroups {
-		params := ParamsByName(group.ParameterSet)
-		if params == nil {
+		params, ok := ParamsByName(group.ParameterSet)
+		if !ok {
 			t.Errorf("Unsupported parameter set: %s", group.ParameterSet)
 			continue
 		}
@@ -464,7 +464,7 @@ func TestSigVer(t *testing.T) {
 // Basic functionality tests
 
 func TestRoundTrip(t *testing.T) {
-	params := []*Params{SHA2_128s, SHA2_128f, SHAKE_128s, SHAKE_128f}
+	params := []Params{SHA2_128s, SHA2_128f, SHAKE_128s, SHAKE_128f}
 
 	for _, p := range params {
 		t.Run(p.String(), func(t *testing.T) {
@@ -564,7 +564,7 @@ func TestContext(t *testing.T) {
 
 // FIPS 205 defines the message as M ∈ B*, so the empty message is valid input.
 func TestEmptyMessage(t *testing.T) {
-	for _, p := range []*Params{SHA2_128f, SHAKE_128f} {
+	for _, p := range []Params{SHA2_128f, SHAKE_128f} {
 		t.Run(p.String(), func(t *testing.T) {
 			sk, err := GenerateKey(rand.Reader, p)
 			if err != nil {
@@ -784,7 +784,7 @@ func TestSignValidatesBeforeReadingRand(t *testing.T) {
 func BenchmarkKeyGen(b *testing.B) {
 	benchmarks := []struct {
 		name   string
-		params *Params
+		params Params
 	}{
 		{"SHA2-128s", SHA2_128s},
 		{"SHA2-128f", SHA2_128f},
@@ -807,7 +807,7 @@ func BenchmarkKeyGen(b *testing.B) {
 func BenchmarkSign(b *testing.B) {
 	benchmarks := []struct {
 		name   string
-		params *Params
+		params Params
 	}{
 		{"SHA2-128s", SHA2_128s},
 		{"SHA2-128f", SHA2_128f},
@@ -834,7 +834,7 @@ func BenchmarkSign(b *testing.B) {
 func BenchmarkVerify(b *testing.B) {
 	benchmarks := []struct {
 		name   string
-		params *Params
+		params Params
 	}{
 		{"SHA2-128s", SHA2_128s},
 		{"SHA2-128f", SHA2_128f},

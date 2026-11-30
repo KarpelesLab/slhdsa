@@ -44,10 +44,13 @@ func (o *Options) HashFunc() crypto.Hash {
 // If rand is nil, signing is deterministic. If rand is provided, it supplies
 // entropy for hedged signing which may help against side-channel attacks.
 //
-// Sign returns an error if sk is nil or the zero value.
+// Sign returns an error if sk is nil, the zero value, or has been destroyed.
 func (sk *PrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if sk == nil || sk.params == nil {
 		return nil, errUninitializedKey
+	}
+	if sk.destroyed {
+		return nil, errDestroyedKey
 	}
 
 	var context []byte
@@ -91,6 +94,9 @@ func (sk *PrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOpt
 func (sk *PrivateKey) SignMessage(rand io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if sk == nil || sk.params == nil {
 		return nil, errUninitializedKey
+	}
+	if sk.destroyed {
+		return nil, errDestroyedKey
 	}
 	if opts == nil || opts.HashFunc() == 0 {
 		return sk.Sign(rand, message, opts)
