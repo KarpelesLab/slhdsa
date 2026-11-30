@@ -62,9 +62,6 @@ func (sk *PrivateKey) SignMessage(rand io.Reader, message []byte, opts crypto.Si
 // sign is the internal signing function.
 // FIPS 205 Algorithm 22: slh_sign
 func (sk *PrivateKey) sign(message, context, rand []byte) ([]byte, error) {
-	if len(message) == 0 {
-		return nil, errors.New("slhdsa: empty message")
-	}
 	if len(rand) > 0 && len(rand) != int(sk.params.n) {
 		return nil, errors.New("slhdsa: random bytes must be nil or n bytes")
 	}
@@ -136,9 +133,6 @@ func (sk *PrivateKey) signInternal(mPrefix, message, optRand []byte) ([]byte, er
 //
 // FIPS 205 Algorithm 24: slh_verify
 func (pk *PublicKey) Verify(signature, message, context []byte) bool {
-	if len(message) == 0 {
-		return false
-	}
 	if len(context) > maxContextLen {
 		return false
 	}

@@ -458,6 +458,46 @@ func TestContext(t *testing.T) {
 	}
 }
 
+// FIPS 205 defines the message as M ∈ B*, so the empty message is valid input.
+func TestEmptyMessage(t *testing.T) {
+	for _, p := range []*Params{SHA2_128f, SHAKE_128f} {
+		t.Run(p.String(), func(t *testing.T) {
+			sk, err := GenerateKey(rand.Reader, p)
+			if err != nil {
+				t.Fatalf("GenerateKey failed: %v", err)
+			}
+			pk := sk.Public().(*PublicKey)
+
+			for _, ctx := range [][]byte{nil, []byte("my-context")} {
+				for _, msg := range [][]byte{nil, {}} {
+					sig, err := sk.Sign(nil, msg, &Options{Context: ctx})
+					if err != nil {
+						t.Fatalf("Sign(empty, ctx=%q) failed: %v", ctx, err)
+					}
+					if !pk.Verify(sig, msg, ctx) {
+						t.Errorf("Verify(empty, ctx=%q) failed on valid signature", ctx)
+					}
+					if !pk.Verify(sig, []byte{}, ctx) || !pk.Verify(sig, nil, ctx) {
+						t.Errorf("nil and empty messages should be equivalent (ctx=%q)", ctx)
+					}
+					if pk.Verify(sig, []byte{0x00}, ctx) {
+						t.Errorf("Verify should fail for non-empty message (ctx=%q)", ctx)
+					}
+				}
+			}
+
+			// Hedged signing with an empty message.
+			sig, err := sk.Sign(rand.Reader, nil, nil)
+			if err != nil {
+				t.Fatalf("hedged Sign(empty) failed: %v", err)
+			}
+			if !pk.Verify(sig, nil, nil) {
+				t.Error("Verify failed on hedged empty-message signature")
+			}
+		})
+	}
+}
+
 // Benchmarks
 
 func BenchmarkKeyGen(b *testing.B) {
