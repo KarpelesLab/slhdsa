@@ -43,7 +43,13 @@ func (o *Options) HashFunc() crypto.Hash {
 //
 // If rand is nil, signing is deterministic. If rand is provided, it supplies
 // entropy for hedged signing which may help against side-channel attacks.
+//
+// Sign returns an error if sk is nil or the zero value.
 func (sk *PrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if sk == nil || sk.params == nil {
+		return nil, errUninitializedKey
+	}
+
 	var context []byte
 	var h crypto.Hash
 	if opts != nil {
@@ -83,6 +89,9 @@ func (sk *PrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOpt
 // If rand is nil, signing is deterministic. If rand is provided, it supplies
 // entropy for hedged signing which may help against side-channel attacks.
 func (sk *PrivateKey) SignMessage(rand io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if sk == nil || sk.params == nil {
+		return nil, errUninitializedKey
+	}
 	if opts == nil || opts.HashFunc() == 0 {
 		return sk.Sign(rand, message, opts)
 	}
@@ -179,6 +188,7 @@ func (sk *PrivateKey) signInternal(mPrefix, message, optRand []byte) ([]byte, er
 // Verify verifies a pure SLH-DSA signature.
 //
 // The context parameter must match what was used during signing.
+// Verify returns false if pk is nil or the zero value.
 //
 // FIPS 205 Algorithm 24: slh_verify
 func (pk *PublicKey) Verify(signature, message, context []byte) bool {
@@ -203,6 +213,9 @@ func (pk *PublicKey) VerifyWithOptions(signature, message []byte, opts *Options)
 }
 
 func (pk *PublicKey) verify(signature, message, context []byte, h crypto.Hash) bool {
+	if pk == nil || pk.params == nil {
+		return false
+	}
 	var buf [maxPrefixLen]byte
 	mPrefix, err := messagePrefix(&buf, context, h, message)
 	if err != nil {

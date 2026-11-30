@@ -202,6 +202,7 @@ func (p *Params) PrivateKeySize() int {
 }
 
 // GenerateKey generates a new key pair using the provided random source.
+// If rand is nil, crypto/rand.Reader is used.
 func (p *Params) GenerateKey(rand io.Reader) (*PrivateKey, error) {
 	return GenerateKey(rand, p)
 }

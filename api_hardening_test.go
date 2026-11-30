@@ -307,3 +307,123 @@ func TestParamsVarReassigned(t *testing.T) {
 		t.Error("GenerateKey accepted a reassigned parameter set")
 	}
 }
+
+// TestZeroValueKeys checks that nil and zero-value keys fail cleanly instead
+// of panicking (A3).
+func TestZeroValueKeys(t *testing.T) {
+	good := hardeningKey(t, SHA2_128f)
+	goodPub := good.Public().(*PublicKey)
+	msg := []byte("message")
+	sig, err := good.Sign(nil, msg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(msg)
+
+	var zeroPub PublicKey
+	for name, pk := range map[string]*PublicKey{"nil": nil, "zero": &zeroPub, "new": new(PublicKey)} {
+		t.Run("PublicKey/"+name, func(t *testing.T) {
+			for _, s := range [][]byte{nil, {}, sig} {
+				if pk.Verify(s, msg, nil) {
+					t.Error("Verify returned true")
+				}
+				if pk.VerifyWithOptions(s, msg, nil) {
+					t.Error("VerifyWithOptions returned true")
+				}
+				if pk.VerifyWithOptions(s, digest[:], &Options{Hash: crypto.SHA256}) {
+					t.Error("VerifyWithOptions with a pre-hash returned true")
+				}
+			}
+			if b := pk.Bytes(); b != nil {
+				t.Errorf("Bytes = %x, want nil", b)
+			}
+			if p := pk.Params(); p != nil {
+				t.Errorf("Params = %v, want nil", p)
+			}
+			if pk.Equal(pk) || pk.Equal(goodPub) || goodPub.Equal(pk) {
+				t.Error("Equal returned true")
+			}
+			if pk.Equal(nil) || pk.Equal((*PublicKey)(nil)) || pk.Equal(&PublicKey{}) || pk.Equal(good) {
+				t.Error("Equal returned true")
+			}
+		})
+	}
+	if goodPub.Equal(nil) || goodPub.Equal((*PublicKey)(nil)) || goodPub.Equal(&PublicKey{}) || goodPub.Equal(*goodPub) {
+		t.Error("PublicKey.Equal returned true for a nil, zero or non-pointer key")
+	}
+	if (&PublicKey{}).Equal(&PublicKey{}) {
+		t.Error("zero-value public keys compare equal")
+	}
+	if !goodPub.Equal(goodPub) {
+		t.Error("PublicKey.Equal is false for the same key")
+	}
+
+	var zeroPriv PrivateKey
+	for name, sk := range map[string]*PrivateKey{"nil": nil, "zero": &zeroPriv, "new": new(PrivateKey)} {
+		t.Run("PrivateKey/"+name, func(t *testing.T) {
+			for _, opts := range []crypto.SignerOpts{nil, &Options{}, crypto.SHA256, &Options{Hash: crypto.SHA256}} {
+				if s, err := sk.Sign(failReader{t}, digest[:], opts); err == nil || s != nil {
+					t.Errorf("Sign(%#v) succeeded", opts)
+				}
+				if s, err := sk.SignMessage(failReader{t}, msg, opts); err == nil || s != nil {
+					t.Errorf("SignMessage(%#v) succeeded", opts)
+				}
+			}
+			if b := sk.Bytes(); b != nil {
+				t.Errorf("Bytes returned %d bytes, want nil", len(b))
+			}
+			if p := sk.Params(); p != nil {
+				t.Errorf("Params = %v, want nil", p)
+			}
+			if sk.Equal(sk) || sk.Equal(nil) || sk.Equal(&PrivateKey{}) || sk.Equal(good) || good.Equal(sk) {
+				t.Error("Equal returned true")
+			}
+		})
+	}
+	if good.Equal(nil) || good.Equal(&PrivateKey{}) {
+		t.Error("PrivateKey.Equal returned true for a nil or zero key")
+	}
+	if !good.Equal(good) {
+		t.Error("PrivateKey.Equal is false for the same key")
+	}
+
+	// The zero-value public key embedded in a zero-value private key.
+	if zeroPriv.Public().(*PublicKey).Verify(sig, msg, nil) {
+		t.Error("Verify returned true for the public half of a zero-value private key")
+	}
+}
+
+// TestGenerateKeyNilRand checks that a nil random source selects
+// crypto/rand.Reader (A3).
+func TestGenerateKeyNilRand(t *testing.T) {
+	sk1, err := GenerateKey(nil, SHAKE_128f)
+	if err != nil {
+		t.Fatalf("GenerateKey(nil): %v", err)
+	}
+	sk2, err := SHAKE_128f.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("Params.GenerateKey(nil): %v", err)
+	}
+	if sk1.Equal(sk2) || bytes.Equal(sk1.Bytes(), sk2.Bytes()) {
+		t.Fatal("two generated keys are identical")
+	}
+	n := int(SHAKE_128f.n)
+	b := sk1.Bytes()
+	zero := make([]byte, n)
+	for i := 0; i < 4; i++ {
+		if bytes.Equal(b[i*n:(i+1)*n], zero) {
+			t.Errorf("key component %d is all zero", i)
+		}
+	}
+	msg := []byte("message")
+	sig, err := sk1.Sign(nil, msg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sk1.PublicKey.Verify(sig, msg, nil) {
+		t.Error("signature from a key generated with a nil reader does not verify")
+	}
+	if _, err := GenerateKey(nil, nil); err == nil {
+		t.Error("GenerateKey(nil, nil) succeeded")
+	}
+}

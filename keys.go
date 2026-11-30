@@ -2,6 +2,7 @@ package slhdsa
 
 import (
 	"crypto"
+	cryptorand "crypto/rand"
 	"crypto/subtle"
 	"errors"
 	"io"
@@ -35,13 +36,24 @@ type PrivateKey struct {
 	prf  [maxN]byte // SK.prf
 }
 
+// errUninitializedKey is returned when a nil or zero-value key is used.
+var errUninitializedKey = errors.New("slhdsa: uninitialized key")
+
 // Params returns the parameter set used by this key.
+// It returns nil if pk is nil or the zero value.
 func (pk *PublicKey) Params() *Params {
+	if pk == nil {
+		return nil
+	}
 	return exportedParams(pk.params)
 }
 
 // Bytes returns the serialized public key (PK.seed || PK.root).
+// It returns nil if pk is nil or the zero value.
 func (pk *PublicKey) Bytes() []byte {
+	if pk == nil || pk.params == nil {
+		return nil
+	}
 	out := make([]byte, 2*pk.params.n)
 	copy(out, pk.seed[:pk.params.n])
 	copy(out[pk.params.n:], pk.root[:pk.params.n])
@@ -50,9 +62,13 @@ func (pk *PublicKey) Bytes() []byte {
 
 // Equal reports whether pk and other have the same value.
 // It implements the crypto.PublicKey interface.
+// A nil or zero-value key is not equal to any key.
 func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	other, ok := x.(*PublicKey)
-	if !ok || *pk.params != *other.params {
+	if !ok || pk == nil || other == nil || pk.params == nil || other.params == nil {
+		return false
+	}
+	if *pk.params != *other.params {
 		return false
 	}
 	return subtle.ConstantTimeCompare(pk.seed[:pk.params.n], other.seed[:pk.params.n]) == 1 &&
@@ -60,12 +76,20 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 }
 
 // Params returns the parameter set used by this key.
+// It returns nil if sk is nil or the zero value.
 func (sk *PrivateKey) Params() *Params {
+	if sk == nil {
+		return nil
+	}
 	return exportedParams(sk.params)
 }
 
 // Bytes returns the serialized private key (SK.seed || SK.prf || PK.seed || PK.root).
+// It returns nil if sk is nil or the zero value.
 func (sk *PrivateKey) Bytes() []byte {
+	if sk == nil || sk.params == nil {
+		return nil
+	}
 	out := make([]byte, 4*sk.params.n)
 	copy(out, sk.seed[:sk.params.n])
 	copy(out[sk.params.n:], sk.prf[:sk.params.n])
@@ -81,7 +105,11 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 }
 
 // Equal reports whether sk and other have the same value.
+// A nil or zero-value key is not equal to any key.
 func (sk *PrivateKey) Equal(other *PrivateKey) bool {
+	if sk == nil || other == nil || sk.params == nil || other.params == nil {
+		return false
+	}
 	if *sk.params != *other.params {
 		return false
 	}
@@ -92,10 +120,14 @@ func (sk *PrivateKey) Equal(other *PrivateKey) bool {
 
 // GenerateKey generates a new SLH-DSA key pair.
 // params must be one of the predefined parameter sets.
+// If rand is nil, crypto/rand.Reader is used.
 func GenerateKey(rand io.Reader, params *Params) (*PrivateKey, error) {
 	params, err := checkParams(params)
 	if err != nil {
 		return nil, err
+	}
+	if rand == nil {
+		rand = cryptorand.Reader
 	}
 
 	sk := &PrivateKey{}
