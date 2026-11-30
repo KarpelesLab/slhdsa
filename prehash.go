@@ -2,6 +2,9 @@ package slhdsa
 
 import (
 	"crypto"
+	"crypto/sha256"
+	"crypto/sha3"
+	"crypto/sha512"
 	"errors"
 )
 
@@ -13,6 +16,7 @@ import (
 // fix the output length FIPS 205 requires. Compute the digests with
 // crypto/sha3 (sha3.SumSHAKE128(m, 32) and sha3.SumSHAKE256(m, 64)); calling
 // crypto.Hash methods such as New or Size on these values panics.
+// PrivateKey.SignMessage computes the digest itself.
 const (
 	SHAKE128 crypto.Hash = 1<<16 + iota + 1 // 256-bit (32-byte) output
 	SHAKE256                                // 512-bit (64-byte) output
@@ -56,6 +60,50 @@ var (
 	errUnsupportedPreHash = errors.New("slhdsa: unsupported pre-hash function")
 	errDigestLength       = errors.New("slhdsa: digest length does not match pre-hash function")
 )
+
+// preHash returns PH(message) for the pre-hash function h, with the output
+// length FIPS 205, Section 10.2.2 prescribes. The functions are called
+// directly rather than through crypto.Hash.New so that the result does not
+// depend on which hash packages the program happens to link in.
+func preHash(h crypto.Hash, message []byte) ([]byte, error) {
+	switch h {
+	case crypto.SHA224:
+		d := sha256.Sum224(message)
+		return d[:], nil
+	case crypto.SHA256:
+		d := sha256.Sum256(message)
+		return d[:], nil
+	case crypto.SHA384:
+		d := sha512.Sum384(message)
+		return d[:], nil
+	case crypto.SHA512:
+		d := sha512.Sum512(message)
+		return d[:], nil
+	case crypto.SHA512_224:
+		d := sha512.Sum512_224(message)
+		return d[:], nil
+	case crypto.SHA512_256:
+		d := sha512.Sum512_256(message)
+		return d[:], nil
+	case crypto.SHA3_224:
+		d := sha3.Sum224(message)
+		return d[:], nil
+	case crypto.SHA3_256:
+		d := sha3.Sum256(message)
+		return d[:], nil
+	case crypto.SHA3_384:
+		d := sha3.Sum384(message)
+		return d[:], nil
+	case crypto.SHA3_512:
+		d := sha3.Sum512(message)
+		return d[:], nil
+	case SHAKE128:
+		return sha3.SumSHAKE128(message, preHashes[SHAKE128].size), nil
+	case SHAKE256:
+		return sha3.SumSHAKE256(message, preHashes[SHAKE256].size), nil
+	}
+	return nil, errUnsupportedPreHash
+}
 
 // messagePrefix writes into buf the bytes that precede the message (or, for
 // HashSLH-DSA, the digest) in M′, and returns them.

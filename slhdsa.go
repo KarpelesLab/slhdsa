@@ -15,7 +15,8 @@ type Options struct {
 	// Hash selects the variant. Zero selects pure SLH-DSA, which signs the
 	// message itself. Any other value selects HashSLH-DSA (pre-hash), and
 	// the message passed to Sign or VerifyWithOptions must then be the
-	// digest of the message under that hash function.
+	// digest of the message under that hash function. SignMessage is the
+	// exception: it always takes the message itself and computes the digest.
 	//
 	// The allowed functions are crypto.SHA224, crypto.SHA256, crypto.SHA384,
 	// crypto.SHA512, crypto.SHA512_224, crypto.SHA512_256, crypto.SHA3_224,
@@ -37,7 +38,8 @@ func (o *Options) HashFunc() crypto.Hash {
 // If opts is nil or opts.HashFunc() is 0, Sign uses pure SLH-DSA and message
 // is the message itself. Otherwise Sign uses HashSLH-DSA and message must be
 // the digest of the message under opts.HashFunc(); see Options.Hash for the
-// allowed functions. Use &Options{Context: ctx} for domain separation.
+// allowed functions. To have the message hashed for you, use SignMessage.
+// Use &Options{Context: ctx} for domain separation.
 //
 // If rand is nil, signing is deterministic. If rand is provided, it supplies
 // entropy for hedged signing which may help against side-channel attacks.
@@ -68,13 +70,31 @@ func (sk *PrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOpt
 	return sk.sign(message, context, h, optRand)
 }
 
-// SignMessage implements crypto.MessageSigner. It is identical to Sign: when
-// opts.HashFunc() is not 0, message must already be the digest.
+// SignMessage implements crypto.MessageSigner. Unlike Sign, it always takes
+// the message itself, never a digest.
+//
+// If opts is nil or opts.HashFunc() is 0, SignMessage uses pure SLH-DSA and
+// is identical to Sign. Otherwise it uses HashSLH-DSA: it hashes message with
+// opts.HashFunc() (see Options.Hash for the allowed functions, which include
+// this package's SHAKE128 and SHAKE256) and signs the resulting digest. The
+// signature is the one Sign produces when given that digest, and it verifies
+// with VerifyWithOptions given the digest and the same options.
 //
 // If rand is nil, signing is deterministic. If rand is provided, it supplies
 // entropy for hedged signing which may help against side-channel attacks.
 func (sk *PrivateKey) SignMessage(rand io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return sk.Sign(rand, message, opts)
+	if opts == nil || opts.HashFunc() == 0 {
+		return sk.Sign(rand, message, opts)
+	}
+	if o, ok := opts.(*Options); ok && o != nil && len(o.Context) > maxContextLen {
+		// Fail before hashing the message.
+		return nil, errContextTooLong
+	}
+	digest, err := preHash(opts.HashFunc(), message)
+	if err != nil {
+		return nil, err
+	}
+	return sk.Sign(rand, digest, opts)
 }
 
 // sign is the internal signing function. For pure SLH-DSA (h == 0) message

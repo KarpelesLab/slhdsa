@@ -1,0 +1,176 @@
+package slhdsa
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha3"
+	"crypto/sha512"
+	"testing"
+)
+
+// hardeningKey generates a key for the given parameter set.
+func hardeningKey(t *testing.T, p *Params) *PrivateKey {
+	t.Helper()
+	sk, err := GenerateKey(rand.Reader, p)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	return sk
+}
+
+// failReader fails the test when read from.
+type failReader struct{ t *testing.T }
+
+func (r failReader) Read([]byte) (int, error) {
+	r.t.Error("entropy was read before the arguments were validated")
+	return 0, bytes.ErrTooLarge
+}
+
+// TestSignMessageHashesMessage checks that SignMessage takes the unhashed
+// message (crypto.MessageSigner semantics) and pre-hashes it itself (A1).
+func TestSignMessageHashesMessage(t *testing.T) {
+	hashes := []struct {
+		name string
+		h    crypto.Hash
+		sum  func([]byte) []byte
+	}{
+		{"SHA256", crypto.SHA256, func(m []byte) []byte { d := sha256.Sum256(m); return d[:] }},
+		{"SHA512", crypto.SHA512, func(m []byte) []byte { d := sha512.Sum512(m); return d[:] }},
+		{"SHA3-256", crypto.SHA3_256, func(m []byte) []byte { d := sha3.Sum256(m); return d[:] }},
+		{"SHAKE128", SHAKE128, func(m []byte) []byte { return sha3.SumSHAKE128(m, 32) }},
+		{"SHAKE256", SHAKE256, func(m []byte) []byte { return sha3.SumSHAKE256(m, 64) }},
+	}
+	// The lengths include the digest sizes of the functions above, which
+	// Sign would accept as digests.
+	lengths := []int{0, 1, 31, 32, 33, 64, 1000}
+
+	for _, p := range []*Params{SHA2_128f, SHAKE_128f} {
+		sk := hardeningKey(t, p)
+		pk := sk.Public().(*PublicKey)
+		for _, hc := range hashes {
+			t.Run(p.String()+"/"+hc.name, func(t *testing.T) {
+				for _, n := range lengths {
+					msg := make([]byte, n)
+					rand.Read(msg)
+					opts := &Options{Context: []byte("ctx"), Hash: hc.h}
+
+					sig, err := sk.SignMessage(nil, msg, opts)
+					if err != nil {
+						t.Fatalf("len %d: SignMessage: %v", n, err)
+					}
+					digest := hc.sum(msg)
+					if !pk.VerifyWithOptions(sig, digest, opts) {
+						t.Fatalf("len %d: signature does not verify against PH(message)", n)
+					}
+
+					// It must be the signature Sign makes for the digest.
+					want, err := sk.Sign(nil, digest, opts)
+					if err != nil {
+						t.Fatalf("len %d: Sign: %v", n, err)
+					}
+					if !bytes.Equal(sig, want) {
+						t.Fatalf("len %d: SignMessage(m) != Sign(PH(m))", n)
+					}
+
+					// The message must not have been treated as a digest.
+					if len(msg) == len(digest) && pk.VerifyWithOptions(sig, msg, opts) {
+						t.Fatalf("len %d: message was signed as if it were a digest", n)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestSignMessagePure checks that SignMessage without a pre-hash is pure
+// SLH-DSA, identical to Sign.
+func TestSignMessagePure(t *testing.T) {
+	sk := hardeningKey(t, SHAKE_128f)
+	pk := sk.Public().(*PublicKey)
+	msg := make([]byte, 32)
+	rand.Read(msg)
+
+	for _, opts := range []crypto.SignerOpts{nil, (*Options)(nil), &Options{}, crypto.Hash(0)} {
+		sig, err := sk.SignMessage(nil, msg, opts)
+		if err != nil {
+			t.Fatalf("SignMessage(%#v): %v", opts, err)
+		}
+		if !pk.Verify(sig, msg, nil) {
+			t.Fatalf("SignMessage(%#v): pure signature does not verify", opts)
+		}
+	}
+
+	ctx := []byte("context")
+	sig, err := sk.SignMessage(nil, msg, &Options{Context: ctx})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := sk.Sign(nil, msg, &Options{Context: ctx})
+	if !bytes.Equal(sig, want) || !pk.Verify(sig, msg, ctx) {
+		t.Fatal("SignMessage with a context differs from Sign")
+	}
+}
+
+// TestSignMessageGenericOpts checks SignMessage with a plain crypto.Hash as
+// the options, the way a generic crypto.SignMessage caller passes them.
+func TestSignMessageGenericOpts(t *testing.T) {
+	sk := hardeningKey(t, SHA2_128f)
+	pk := sk.Public().(*PublicKey)
+	msg := []byte("exactly thirty-two bytes long!!!")
+	if len(msg) != 32 {
+		t.Fatal("bad test message")
+	}
+
+	sig, err := sk.SignMessage(rand.Reader, msg, crypto.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(msg)
+	if !pk.VerifyWithOptions(sig, digest[:], &Options{Hash: crypto.SHA256}) {
+		t.Fatal("signature does not verify against SHA-256(message)")
+	}
+	if pk.VerifyWithOptions(sig, msg, &Options{Hash: crypto.SHA256}) {
+		t.Fatal("32-byte message was signed as if it were a SHA-256 digest")
+	}
+}
+
+// TestSignMessageErrors checks that SignMessage rejects bad options without
+// reading entropy.
+func TestSignMessageErrors(t *testing.T) {
+	sk := hardeningKey(t, SHA2_128f)
+	msg := []byte("message")
+
+	for _, h := range []crypto.Hash{crypto.SHA1, crypto.MD5, crypto.BLAKE2b_256, SHAKE256 + 1} {
+		if _, err := sk.SignMessage(failReader{t}, msg, h); err == nil {
+			t.Errorf("SignMessage accepted unsupported pre-hash %d", h)
+		}
+	}
+	long := make([]byte, 256)
+	if _, err := sk.SignMessage(failReader{t}, msg, &Options{Context: long, Hash: crypto.SHA256}); err == nil {
+		t.Error("SignMessage accepted a 256-byte context")
+	}
+}
+
+// TestPreHashMatchesTable checks that preHash supports exactly the functions
+// in preHashes, with the digest sizes messagePrefix expects.
+func TestPreHashMatchesTable(t *testing.T) {
+	for h, info := range preHashes {
+		d, err := preHash(h, []byte("abc"))
+		if err != nil {
+			t.Errorf("preHash(%d): %v", h, err)
+			continue
+		}
+		if len(d) != info.size {
+			t.Errorf("preHash(%d): %d bytes, want %d", h, len(d), info.size)
+		}
+		if h < SHAKE128 && h.Available() {
+			hh := h.New()
+			hh.Write([]byte("abc"))
+			if !bytes.Equal(d, hh.Sum(nil)) {
+				t.Errorf("preHash(%d) differs from crypto.Hash(%d).New()", h, h)
+			}
+		}
+	}
+}
