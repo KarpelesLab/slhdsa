@@ -9,7 +9,10 @@ SLH-DSA is a post-quantum digital signature scheme, designed to be secure agains
 - **Zero external dependencies** - Uses only Go 1.24+ standard library
 - **Simple API** - Just `GenerateKey`, `Sign`, and `Verify`
 - **Easy to read** - Clean, straightforward implementation
-- **FIPS 205 compliant** - Pure SLH-DSA and HashSLH-DSA (pre-hash), validated against the official NIST ACVP test vectors
+- **Follows FIPS 205** - Pure SLH-DSA and HashSLH-DSA (pre-hash), tested against the official NIST ACVP test vectors
+
+This module has not been validated under FIPS 140 or the NIST CAVP. Passing
+the ACVP test vectors is a correctness check, not a certification.
 
 ## Installation
 
@@ -38,9 +41,10 @@ func main() {
 		panic(err)
 	}
 
-	// Sign a message (implements crypto.Signer)
+	// Sign a message (implements crypto.Signer). Passing rand.Reader selects
+	// hedged signing, the FIPS 205 default.
 	message := []byte("Hello, post-quantum world!")
-	signature, err := sk.Sign(nil, message, nil)
+	signature, err := sk.Sign(rand.Reader, message, nil)
 	if err != nil {
 		panic(err)
 	}
@@ -77,6 +81,8 @@ The `s` variants are slower but produce smaller signatures. The `f` variants are
 
 The `PrivateKey` type implements `crypto.Signer` and `crypto.MessageSigner` (Go 1.25+).
 
+A `PrivateKey` or `PublicKey` is safe for concurrent use by multiple goroutines.
+
 ### Key Generation
 
 ```go
@@ -86,15 +92,24 @@ sk, err := slhdsa.GenerateKey(rand.Reader, slhdsa.SHA2_128f)
 ### Signing
 
 ```go
-// Basic signing (deterministic) - implements crypto.Signer
-sig, err := sk.Sign(nil, message, nil)
+// Hedged signing, the FIPS 205 default - implements crypto.Signer
+sig, err := sk.Sign(rand.Reader, message, nil)
 
 // With context (for domain separation)
-sig, err := sk.Sign(nil, message, &slhdsa.Options{Context: []byte("my-context")})
-
-// With randomness (hedged signing, may help against side-channel attacks)
-sig, err := sk.Sign(rand.Reader, message, nil)
+sig, err := sk.Sign(rand.Reader, message, &slhdsa.Options{Context: []byte("my-context")})
 ```
+
+Deterministic signing is the explicit exception: pass a nil reader and the same
+key, message and options always produce the same signature.
+
+```go
+sig, err := sk.Sign(nil, message, nil)
+```
+
+Use it only when reproducible signatures are required. Without fresh
+randomness, signing gives less protection against fault injection and
+side-channel attacks, which is why FIPS 205 makes the hedged variant the
+default.
 
 ### Verification
 
@@ -108,9 +123,10 @@ valid := pk.Verify(signature, message, []byte("my-context"))
 
 ### HashSLH-DSA (pre-hash)
 
-Set `Options.Hash` to sign or verify a digest of the message instead of the
-message itself, following the `crypto.Signer` convention. The digest must be
-computed with the same hash function:
+Set `Options.Hash` to use HashSLH-DSA. `Sign` and `VerifyWithOptions` then
+take a digest of the message instead of the message itself, following the
+`crypto.Signer` convention. The digest must be computed with the same hash
+function:
 
 ```go
 digest := sha256.Sum256(message)
@@ -131,8 +147,21 @@ output at 32 and 64 bytes:
 
 ```go
 digest := sha3.SumSHAKE256(message, 64)
-sig, err := sk.Sign(nil, digest, &slhdsa.Options{Hash: slhdsa.SHAKE256})
+sig, err := sk.Sign(rand.Reader, digest, &slhdsa.Options{Hash: slhdsa.SHAKE256})
 ```
+
+`SignMessage` (`crypto.MessageSigner`) takes the message itself. With
+`Options.Hash` set it computes the digest for you, so the result verifies with
+`VerifyWithOptions` over the digest:
+
+```go
+sig, err := sk.SignMessage(rand.Reader, message, opts)
+```
+
+Choose a pre-hash function that matches the security category of the parameter
+set, otherwise the digest becomes the weakest link. `crypto.SHA256` and
+`slhdsa.SHAKE128` only suit the 128-bit parameter sets; with the 192-bit and
+256-bit sets use `crypto.SHA512` or `slhdsa.SHAKE256`.
 
 A pre-hash signature only verifies with the same hash function and context,
 and never as a pure SLH-DSA signature (or the other way round).
@@ -142,7 +171,7 @@ and never as a pure SLH-DSA signature (or the other way round).
 ```go
 // Export keys
 skBytes := sk.Bytes()
-pkBytes := sk.Public().Bytes()
+pkBytes := sk.Public().(*slhdsa.PublicKey).Bytes()
 
 // Import keys
 sk, err := slhdsa.NewPrivateKey(slhdsa.SHA2_128f, skBytes)
