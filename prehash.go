@@ -17,6 +17,20 @@ import (
 // crypto/sha3 (sha3.SumSHAKE128(m, 32) and sha3.SumSHAKE256(m, 64)); calling
 // crypto.Hash methods such as New or Size on these values panics.
 // PrivateKey.SignMessage computes the digest itself.
+//
+// A HashSLH-DSA signature is only as strong as the collision resistance of
+// its pre-hash function. FIPS 205, Section 10.2 therefore expects the
+// pre-hash to offer at least the collision strength of the parameter set's
+// security category: a 256-bit output (SHA-256, SHA-512/256, SHA3-256,
+// SHAKE128) is appropriate for the 128-bit parameter sets only, the 192-bit
+// sets call for at least a 384-bit output, and the 256-bit sets for a 512-bit
+// output (SHA-512, SHA3-512, SHAKE256). SHA-224, SHA-512/224 and SHA3-224 are
+// below every parameter set's strength. Pairing, for example, SHA-256 with
+// SHA2_256s reduces the security of the signature to that of SHA-256.
+//
+// This package does not enforce the pairing: every combination is accepted,
+// as conformance testing requires. Selecting a suitable function is the
+// caller's responsibility.
 const (
 	SHAKE128 crypto.Hash = 1<<16 + iota + 1 // 256-bit (32-byte) output
 	SHAKE256                                // 512-bit (64-byte) output
