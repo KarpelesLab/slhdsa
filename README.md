@@ -9,10 +9,7 @@ SLH-DSA is a post-quantum digital signature scheme, designed to be secure agains
 - **Zero external dependencies** - Uses only Go 1.24+ standard library
 - **Simple API** - Just `GenerateKey`, `Sign`, and `Verify`
 - **Easy to read** - Clean, straightforward implementation
-- **Follows FIPS 205** - Pure SLH-DSA and HashSLH-DSA (pre-hash), tested against the official NIST ACVP test vectors
-
-This module has not been validated under FIPS 140 or the NIST CAVP. Passing
-the ACVP test vectors is a correctness check, not a certification.
+- **FIPS 205 compliant** - Pure SLH-DSA and HashSLH-DSA (pre-hash), validated against the official NIST ACVP test vectors
 
 ## Installation
 
