@@ -9,7 +9,7 @@ SLH-DSA is a post-quantum digital signature scheme, designed to be secure agains
 - **Zero external dependencies** - Uses only Go 1.24+ standard library
 - **Simple API** - Just `GenerateKey`, `Sign`, and `Verify`
 - **Easy to read** - Clean, straightforward implementation
-- **FIPS 205 compliant** - Validated against official NIST test vectors
+- **FIPS 205 compliant** - Pure SLH-DSA and HashSLH-DSA (pre-hash), validated against the official NIST ACVP test vectors
 
 ## Installation
 
@@ -105,6 +105,37 @@ valid := pk.Verify(signature, message, nil)
 // With context (must match what was used during signing)
 valid := pk.Verify(signature, message, []byte("my-context"))
 ```
+
+### HashSLH-DSA (pre-hash)
+
+Set `Options.Hash` to sign or verify a digest of the message instead of the
+message itself, following the `crypto.Signer` convention. The digest must be
+computed with the same hash function:
+
+```go
+digest := sha256.Sum256(message)
+opts := &slhdsa.Options{Hash: crypto.SHA256, Context: []byte("my-context")}
+
+sig, err := sk.Sign(rand.Reader, digest[:], opts)
+valid := pk.VerifyWithOptions(sig, digest[:], opts)
+```
+
+All 12 pre-hash functions allowed by FIPS 205 are supported: `crypto.SHA224`,
+`crypto.SHA256`, `crypto.SHA384`, `crypto.SHA512`, `crypto.SHA512_224`,
+`crypto.SHA512_256`, `crypto.SHA3_224`, `crypto.SHA3_256`, `crypto.SHA3_384`,
+`crypto.SHA3_512`, `slhdsa.SHAKE128` and `slhdsa.SHAKE256`.
+
+SHAKE is an extendable-output function and has no `crypto.Hash` value, so this
+package defines `slhdsa.SHAKE128` and `slhdsa.SHAKE256`. FIPS 205 fixes their
+output at 32 and 64 bytes:
+
+```go
+digest := sha3.SumSHAKE256(message, 64)
+sig, err := sk.Sign(nil, digest, &slhdsa.Options{Hash: slhdsa.SHAKE256})
+```
+
+A pre-hash signature only verifies with the same hash function and context,
+and never as a pure SLH-DSA signature (or the other way round).
 
 ### Key Serialization
 

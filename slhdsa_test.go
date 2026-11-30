@@ -3,9 +3,15 @@ package slhdsa
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha3"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -62,6 +68,7 @@ type sigGenTest struct {
 	Sk                   string `json:"sk"`
 	Message              string `json:"message"`
 	Context              string `json:"context"`
+	HashAlg              string `json:"hashAlg"`
 	AdditionalRandomness string `json:"additionalRandomness,omitempty"`
 }
 
@@ -90,6 +97,7 @@ type sigVerTest struct {
 	Pk        string `json:"pk"`
 	Message   string `json:"message"`
 	Context   string `json:"context"`
+	HashAlg   string `json:"hashAlg"`
 	Signature string `json:"signature"`
 }
 
@@ -155,7 +163,7 @@ func TestKeyGen(t *testing.T) {
 	for _, group := range promptGroups {
 		params := ParamsByName(group.ParameterSet)
 		if params == nil {
-			t.Logf("Skipping unsupported parameter set: %s", group.ParameterSet)
+			t.Errorf("Unsupported parameter set: %s", group.ParameterSet)
 			continue
 		}
 
@@ -167,11 +175,11 @@ func TestKeyGen(t *testing.T) {
 					continue
 				}
 
-				skSeed, _ := hex.DecodeString(test.SkSeed)
-				skPrf, _ := hex.DecodeString(test.SkPrf)
-				pkSeed, _ := hex.DecodeString(test.PkSeed)
-				expectedSk, _ := hex.DecodeString(result.Sk)
-				expectedPk, _ := hex.DecodeString(result.Pk)
+				skSeed := mustHex(test.SkSeed)
+				skPrf := mustHex(test.SkPrf)
+				pkSeed := mustHex(test.PkSeed)
+				expectedSk := mustHex(result.Sk)
+				expectedPk := mustHex(result.Pk)
 
 				// Build key bytes and parse
 				keyBytes := make([]byte, 0, 4*params.n)
@@ -200,6 +208,73 @@ func TestKeyGen(t *testing.T) {
 	}
 }
 
+// mustHex decodes a hex string from the test vectors and panics on error.
+func mustHex(s string) []byte {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		panic(fmt.Sprintf("invalid hex in test vector: %v", err))
+	}
+	return b
+}
+
+// acvpPreHash returns the pre-hash function named by an ACVP hashAlg and the
+// digest of m under it.
+func acvpPreHash(name string, m []byte) (crypto.Hash, []byte) {
+	switch name {
+	case "SHA2-224":
+		d := sha256.Sum224(m)
+		return crypto.SHA224, d[:]
+	case "SHA2-256":
+		d := sha256.Sum256(m)
+		return crypto.SHA256, d[:]
+	case "SHA2-384":
+		d := sha512.Sum384(m)
+		return crypto.SHA384, d[:]
+	case "SHA2-512":
+		d := sha512.Sum512(m)
+		return crypto.SHA512, d[:]
+	case "SHA2-512/224":
+		d := sha512.Sum512_224(m)
+		return crypto.SHA512_224, d[:]
+	case "SHA2-512/256":
+		d := sha512.Sum512_256(m)
+		return crypto.SHA512_256, d[:]
+	case "SHA3-224":
+		d := sha3.Sum224(m)
+		return crypto.SHA3_224, d[:]
+	case "SHA3-256":
+		d := sha3.Sum256(m)
+		return crypto.SHA3_256, d[:]
+	case "SHA3-384":
+		d := sha3.Sum384(m)
+		return crypto.SHA3_384, d[:]
+	case "SHA3-512":
+		d := sha3.Sum512(m)
+		return crypto.SHA3_512, d[:]
+	case "SHAKE-128":
+		return SHAKE128, sha3.SumSHAKE128(m, 32)
+	case "SHAKE-256":
+		return SHAKE256, sha3.SumSHAKE256(m, 64)
+	}
+	panic("unknown ACVP hashAlg: " + name)
+}
+
+// acvpGroupName names a sigGen/sigVer group for t.Run.
+func acvpGroupName(paramSet, iface, preHash string, deterministic *bool) string {
+	name := paramSet + "/" + iface
+	if iface == "external" {
+		name += "-" + preHash
+	}
+	if deterministic != nil {
+		if *deterministic {
+			name += "/deterministic"
+		} else {
+			name += "/hedged"
+		}
+	}
+	return name
+}
+
 func TestSigGen(t *testing.T) {
 	promptPath := filepath.Join("testdata", "SLH-DSA-sigGen-FIPS205", "prompt.json.gz")
 	resultsPath := filepath.Join("testdata", "SLH-DSA-sigGen-FIPS205", "expectedResults.json.gz")
@@ -224,7 +299,6 @@ func TestSigGen(t *testing.T) {
 		t.Fatalf("Could not parse result groups: %v", err)
 	}
 
-	// Build result lookup
 	resultMap := make(map[int]map[int]sigGenResult)
 	for _, rg := range resultGroups {
 		resultMap[rg.TgID] = make(map[int]sigGenResult)
@@ -236,16 +310,13 @@ func TestSigGen(t *testing.T) {
 	for _, group := range promptGroups {
 		params := ParamsByName(group.ParameterSet)
 		if params == nil {
-			t.Logf("Skipping unsupported parameter set: %s", group.ParameterSet)
+			t.Errorf("Unsupported parameter set: %s", group.ParameterSet)
 			continue
 		}
 
-		// Only test pure mode (not pre-hash) and deterministic for now
-		if group.PreHash != "pure" {
-			continue
-		}
-
-		t.Run(group.ParameterSet, func(t *testing.T) {
+		name := acvpGroupName(group.ParameterSet, group.SignatureInterface, group.PreHash, &group.Deterministic)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			for _, test := range group.Tests {
 				result, ok := resultMap[group.TgID][test.TcID]
 				if !ok {
@@ -253,23 +324,37 @@ func TestSigGen(t *testing.T) {
 					continue
 				}
 
-				skBytes, _ := hex.DecodeString(test.Sk)
-				message, _ := hex.DecodeString(test.Message)
-				context, _ := hex.DecodeString(test.Context)
-				expectedSig, _ := hex.DecodeString(result.Signature)
-
-				sk, err := NewPrivateKey(params, skBytes)
+				sk, err := NewPrivateKey(params, mustHex(test.Sk))
 				if err != nil {
 					t.Errorf("Test %d: NewPrivateKey failed: %v", test.TcID, err)
 					continue
 				}
 
+				message := mustHex(test.Message)
+				context := mustHex(test.Context)
+				expectedSig := mustHex(result.Signature)
+
 				var addRand []byte
-				if !group.Deterministic && test.AdditionalRandomness != "" {
-					addRand, _ = hex.DecodeString(test.AdditionalRandomness)
+				if !group.Deterministic {
+					addRand = mustHex(test.AdditionalRandomness)
+					if len(addRand) == 0 {
+						t.Fatalf("Test %d: hedged test without additionalRandomness", test.TcID)
+					}
 				}
 
-				sig, err := sk.sign(message, context, addRand)
+				var sig []byte
+				switch {
+				case group.SignatureInterface == "internal":
+					// FIPS 205 Algorithm 19: slh_sign_internal(M, SK, addrnd)
+					sig, err = sk.signInternal(nil, message, addRand)
+				case group.PreHash == "pure":
+					sig, err = sk.sign(message, context, 0, addRand)
+				case group.PreHash == "preHash":
+					h, digest := acvpPreHash(test.HashAlg, message)
+					sig, err = sk.sign(digest, context, h, addRand)
+				default:
+					t.Fatalf("Unknown group type %q/%q", group.SignatureInterface, group.PreHash)
+				}
 				if err != nil {
 					t.Errorf("Test %d: Sign failed: %v", test.TcID, err)
 					continue
@@ -308,7 +393,6 @@ func TestSigVer(t *testing.T) {
 		t.Fatalf("Could not parse result groups: %v", err)
 	}
 
-	// Build result lookup
 	resultMap := make(map[int]map[int]sigVerResult)
 	for _, rg := range resultGroups {
 		resultMap[rg.TgID] = make(map[int]sigVerResult)
@@ -320,16 +404,13 @@ func TestSigVer(t *testing.T) {
 	for _, group := range promptGroups {
 		params := ParamsByName(group.ParameterSet)
 		if params == nil {
-			t.Logf("Skipping unsupported parameter set: %s", group.ParameterSet)
+			t.Errorf("Unsupported parameter set: %s", group.ParameterSet)
 			continue
 		}
 
-		// Only test pure mode
-		if group.PreHash != "pure" {
-			continue
-		}
-
-		t.Run(group.ParameterSet, func(t *testing.T) {
+		name := acvpGroupName(group.ParameterSet, group.SignatureInterface, group.PreHash, nil)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			for _, test := range group.Tests {
 				result, ok := resultMap[group.TgID][test.TcID]
 				if !ok {
@@ -337,18 +418,29 @@ func TestSigVer(t *testing.T) {
 					continue
 				}
 
-				pkBytes, _ := hex.DecodeString(test.Pk)
-				message, _ := hex.DecodeString(test.Message)
-				context, _ := hex.DecodeString(test.Context)
-				signature, _ := hex.DecodeString(test.Signature)
-
-				pk, err := NewPublicKey(params, pkBytes)
+				pk, err := NewPublicKey(params, mustHex(test.Pk))
 				if err != nil {
 					t.Errorf("Test %d: NewPublicKey failed: %v", test.TcID, err)
 					continue
 				}
 
-				valid := pk.Verify(signature, message, context)
+				message := mustHex(test.Message)
+				context := mustHex(test.Context)
+				signature := mustHex(test.Signature)
+
+				var valid bool
+				switch {
+				case group.SignatureInterface == "internal":
+					// FIPS 205 Algorithm 20: slh_verify_internal(M, SIG, PK)
+					valid = pk.verifyInternal(signature, nil, message)
+				case group.PreHash == "pure":
+					valid = pk.Verify(signature, message, context)
+				case group.PreHash == "preHash":
+					h, digest := acvpPreHash(test.HashAlg, message)
+					valid = pk.VerifyWithOptions(signature, digest, &Options{Context: context, Hash: h})
+				default:
+					t.Fatalf("Unknown group type %q/%q", group.SignatureInterface, group.PreHash)
+				}
 				if valid != result.TestPassed {
 					t.Errorf("Test %d: Verify returned %v, expected %v", test.TcID, valid, result.TestPassed)
 				}
@@ -499,6 +591,183 @@ func TestEmptyMessage(t *testing.T) {
 }
 
 // Benchmarks
+
+func TestContextLength(t *testing.T) {
+	sk, err := GenerateKey(rand.Reader, SHA2_128f)
+	if err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+	pk := sk.Public().(*PublicKey)
+	message := []byte("test message")
+	digest := sha256.Sum256(message)
+
+	// 255 bytes is the maximum and must work, in both modes.
+	ctx := bytes.Repeat([]byte{0xAB}, 255)
+	sig, err := sk.Sign(nil, message, &Options{Context: ctx})
+	if err != nil {
+		t.Fatalf("Sign with 255-byte context failed: %v", err)
+	}
+	if !pk.Verify(sig, message, ctx) {
+		t.Error("Verify failed with 255-byte context")
+	}
+	phSig, err := sk.Sign(nil, digest[:], &Options{Context: ctx, Hash: crypto.SHA256})
+	if err != nil {
+		t.Fatalf("pre-hash Sign with 255-byte context failed: %v", err)
+	}
+	if !pk.VerifyWithOptions(phSig, digest[:], &Options{Context: ctx, Hash: crypto.SHA256}) {
+		t.Error("pre-hash Verify failed with 255-byte context")
+	}
+
+	// 256 bytes must be rejected (FIPS 205 Algorithms 22-25, step 1).
+	long := bytes.Repeat([]byte{0xAB}, 256)
+	if _, err := sk.Sign(nil, message, &Options{Context: long}); err == nil {
+		t.Error("Sign should reject a 256-byte context")
+	}
+	if _, err := sk.Sign(nil, digest[:], &Options{Context: long, Hash: crypto.SHA256}); err == nil {
+		t.Error("pre-hash Sign should reject a 256-byte context")
+	}
+	if pk.Verify(sig, message, long) {
+		t.Error("Verify should reject a 256-byte context")
+	}
+	if pk.VerifyWithOptions(phSig, digest[:], &Options{Context: long, Hash: crypto.SHA256}) {
+		t.Error("pre-hash Verify should reject a 256-byte context")
+	}
+}
+
+func TestPreHash(t *testing.T) {
+	sk, err := GenerateKey(rand.Reader, SHAKE_128f)
+	if err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+	pk := sk.Public().(*PublicKey)
+	message := []byte("test message")
+	ctx := []byte("my-context")
+
+	for _, name := range []string{
+		"SHA2-224", "SHA2-256", "SHA2-384", "SHA2-512", "SHA2-512/224", "SHA2-512/256",
+		"SHA3-224", "SHA3-256", "SHA3-384", "SHA3-512", "SHAKE-128", "SHAKE-256",
+	} {
+		h, digest := acvpPreHash(name, message)
+		opts := &Options{Context: ctx, Hash: h}
+
+		sig, err := sk.Sign(rand.Reader, digest, opts)
+		if err != nil {
+			t.Errorf("%s: Sign failed: %v", name, err)
+			continue
+		}
+		if !pk.VerifyWithOptions(sig, digest, opts) {
+			t.Errorf("%s: VerifyWithOptions failed on valid signature", name)
+		}
+
+		// The domain separator keeps pure and pre-hash signatures apart.
+		if pk.Verify(sig, digest, ctx) {
+			t.Errorf("%s: pre-hash signature verified as pure", name)
+		}
+		pureSig, _ := sk.Sign(nil, digest, &Options{Context: ctx})
+		if pk.VerifyWithOptions(pureSig, digest, opts) {
+			t.Errorf("%s: pure signature verified as pre-hash", name)
+		}
+
+		// The OID binds the hash function, and the context still applies.
+		other := crypto.SHA512
+		if h == crypto.SHA512 {
+			other = SHAKE256
+		}
+		if len(digest) == 64 && pk.VerifyWithOptions(sig, digest, &Options{Context: ctx, Hash: other}) {
+			t.Errorf("%s: signature verified under a different hash function", name)
+		}
+		if pk.VerifyWithOptions(sig, digest, &Options{Hash: h}) {
+			t.Errorf("%s: signature verified without its context", name)
+		}
+
+		// Wrong digest length.
+		if _, err := sk.Sign(nil, digest[1:], opts); err == nil {
+			t.Errorf("%s: Sign should reject a short digest", name)
+		}
+		if _, err := sk.Sign(nil, append(digest, 0), opts); err == nil {
+			t.Errorf("%s: Sign should reject a long digest", name)
+		}
+		if pk.VerifyWithOptions(sig, digest[1:], opts) {
+			t.Errorf("%s: VerifyWithOptions should reject a short digest", name)
+		}
+	}
+}
+
+func TestPreHashSignerOpts(t *testing.T) {
+	sk, err := GenerateKey(rand.Reader, SHA2_128f)
+	if err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+	pk := sk.Public().(*PublicKey)
+	digest := sha512.Sum384([]byte("test message"))
+
+	// A plain crypto.Hash is a valid crypto.SignerOpts.
+	sig, err := sk.Sign(nil, digest[:], crypto.SHA384)
+	if err != nil {
+		t.Fatalf("Sign with crypto.SHA384 opts failed: %v", err)
+	}
+	if !pk.VerifyWithOptions(sig, digest[:], &Options{Hash: crypto.SHA384}) {
+		t.Error("VerifyWithOptions failed on signature made with crypto.SHA384 opts")
+	}
+	sig2, _ := sk.Sign(nil, digest[:], &Options{Hash: crypto.SHA384})
+	if !bytes.Equal(sig, sig2) {
+		t.Error("crypto.SHA384 and &Options{Hash: crypto.SHA384} should give the same signature")
+	}
+
+	// A nil *Options means pure SLH-DSA with no context.
+	var nilOpts *Options
+	if nilOpts.HashFunc() != 0 {
+		t.Error("nil *Options should report HashFunc() == 0")
+	}
+	sig3, err := sk.Sign(nil, digest[:], nilOpts)
+	if err != nil {
+		t.Fatalf("Sign with nil *Options failed: %v", err)
+	}
+	if !pk.Verify(sig3, digest[:], nil) || !pk.VerifyWithOptions(sig3, digest[:], nil) {
+		t.Error("signature made with nil *Options should verify as pure SLH-DSA")
+	}
+}
+
+func TestPreHashUnsupported(t *testing.T) {
+	sk, err := GenerateKey(rand.Reader, SHA2_128f)
+	if err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+	pk := sk.Public().(*PublicKey)
+	digest := make([]byte, 32)
+	sig, _ := sk.Sign(nil, digest, &Options{Hash: crypto.SHA256})
+
+	for _, h := range []crypto.Hash{crypto.MD5, crypto.SHA1, crypto.MD5SHA1, crypto.RIPEMD160, crypto.BLAKE2b_256, crypto.BLAKE2s_256, SHAKE256 + 1} {
+		if _, err := sk.Sign(nil, digest, &Options{Hash: h}); err == nil {
+			t.Errorf("Sign should reject pre-hash function %v", h)
+		}
+		if _, err := sk.Sign(nil, digest, h); err == nil {
+			t.Errorf("Sign should reject %v as crypto.SignerOpts", h)
+		}
+		if pk.VerifyWithOptions(sig, digest, &Options{Hash: h}) {
+			t.Errorf("VerifyWithOptions should reject pre-hash function %v", h)
+		}
+	}
+}
+
+// errReader fails the test if signing consumes entropy.
+type errReader struct{ t *testing.T }
+
+func (r errReader) Read([]byte) (int, error) {
+	r.t.Error("Sign read entropy before rejecting invalid options")
+	return 0, io.ErrUnexpectedEOF
+}
+
+func TestSignValidatesBeforeReadingRand(t *testing.T) {
+	sk, err := GenerateKey(rand.Reader, SHA2_128f)
+	if err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+	r := errReader{t}
+	sk.Sign(r, []byte("m"), &Options{Context: make([]byte, 256)})
+	sk.Sign(r, []byte("m"), crypto.MD5)
+	sk.Sign(r, []byte("short"), crypto.SHA256)
+}
 
 func BenchmarkKeyGen(b *testing.B) {
 	benchmarks := []struct {

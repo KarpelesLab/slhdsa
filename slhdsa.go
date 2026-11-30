@@ -6,34 +6,55 @@ import (
 	"io"
 )
 
-// Options contains signing options for SLH-DSA.
+// Options contains signing and verification options for SLH-DSA.
 // It implements crypto.SignerOpts.
 type Options struct {
 	// Context is an optional domain separation string (max 255 bytes).
 	Context []byte
+
+	// Hash selects the variant. Zero selects pure SLH-DSA, which signs the
+	// message itself. Any other value selects HashSLH-DSA (pre-hash), and
+	// the message passed to Sign or VerifyWithOptions must then be the
+	// digest of the message under that hash function.
+	//
+	// The allowed functions are crypto.SHA224, crypto.SHA256, crypto.SHA384,
+	// crypto.SHA512, crypto.SHA512_224, crypto.SHA512_256, crypto.SHA3_224,
+	// crypto.SHA3_256, crypto.SHA3_384, crypto.SHA3_512, and this package's
+	// SHAKE128 (32-byte digest) and SHAKE256 (64-byte digest).
+	Hash crypto.Hash
 }
 
-// HashFunc returns 0 to indicate that SLH-DSA operates on raw messages.
+// HashFunc returns o.Hash, or 0 (pure SLH-DSA) if o is nil.
 func (o *Options) HashFunc() crypto.Hash {
-	return 0
+	if o == nil {
+		return 0
+	}
+	return o.Hash
 }
 
 // Sign implements crypto.Signer. It signs the message with the private key.
 //
-// SLH-DSA does not support pre-hashing, so opts.HashFunc() must be 0.
-// Pass nil or &Options{} for default options, or &Options{Context: ctx}
-// for domain separation.
+// If opts is nil or opts.HashFunc() is 0, Sign uses pure SLH-DSA and message
+// is the message itself. Otherwise Sign uses HashSLH-DSA and message must be
+// the digest of the message under opts.HashFunc(); see Options.Hash for the
+// allowed functions. Use &Options{Context: ctx} for domain separation.
 //
 // If rand is nil, signing is deterministic. If rand is provided, it supplies
 // entropy for hedged signing which may help against side-channel attacks.
 func (sk *PrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if opts != nil && opts.HashFunc() != 0 {
-		return nil, errors.New("slhdsa: pre-hashed messages not supported")
-	}
-
 	var context []byte
+	var h crypto.Hash
+	if opts != nil {
+		h = opts.HashFunc()
+	}
 	if o, ok := opts.(*Options); ok && o != nil {
 		context = o.Context
+	}
+
+	// Validate before consuming entropy.
+	var buf [maxPrefixLen]byte
+	if _, err := messagePrefix(&buf, context, h, message); err != nil {
+		return nil, err
 	}
 
 	var optRand []byte
@@ -44,14 +65,11 @@ func (sk *PrivateKey) Sign(rand io.Reader, message []byte, opts crypto.SignerOpt
 		}
 	}
 
-	return sk.sign(message, context, optRand)
+	return sk.sign(message, context, h, optRand)
 }
 
-// SignMessage implements crypto.MessageSigner. It signs the message with the private key.
-//
-// SLH-DSA does not support pre-hashing, so opts.HashFunc() must be 0.
-// Pass nil or &Options{} for default options, or &Options{Context: ctx}
-// for domain separation.
+// SignMessage implements crypto.MessageSigner. It is identical to Sign: when
+// opts.HashFunc() is not 0, message must already be the digest.
 //
 // If rand is nil, signing is deterministic. If rand is provided, it supplies
 // entropy for hedged signing which may help against side-channel attacks.
@@ -59,23 +77,21 @@ func (sk *PrivateKey) SignMessage(rand io.Reader, message []byte, opts crypto.Si
 	return sk.Sign(rand, message, opts)
 }
 
-// sign is the internal signing function.
-// FIPS 205 Algorithm 22: slh_sign
-func (sk *PrivateKey) sign(message, context, rand []byte) ([]byte, error) {
+// sign is the internal signing function. For pure SLH-DSA (h == 0) message
+// is M; for HashSLH-DSA it is PH(M).
+// FIPS 205 Algorithm 22 (slh_sign) and Algorithm 23 (hash_slh_sign)
+func (sk *PrivateKey) sign(message, context []byte, h crypto.Hash, rand []byte) ([]byte, error) {
 	if len(rand) > 0 && len(rand) != int(sk.params.n) {
 		return nil, errors.New("slhdsa: random bytes must be nil or n bytes")
 	}
-	if len(context) > maxContextLen {
-		return nil, errors.New("slhdsa: context too long (max 255 bytes)")
+
+	var buf [maxPrefixLen]byte
+	mPrefix, err := messagePrefix(&buf, context, h, message)
+	if err != nil {
+		return nil, err
 	}
 
-	// Build message prefix: 0x00 || len(ctx) || ctx
-	var mPrefix [maxContextLen + 2]byte
-	mPrefix[0] = 0x00 // Pure SLH-DSA
-	mPrefix[1] = byte(len(context))
-	copy(mPrefix[2:], context)
-
-	return sk.signInternal(mPrefix[:2+len(context)], message, rand)
+	return sk.signInternal(mPrefix, message, rand)
 }
 
 // signInternal implements the internal signing algorithm.
@@ -127,31 +143,47 @@ func (sk *PrivateKey) signInternal(mPrefix, message, optRand []byte) ([]byte, er
 	return sig, nil
 }
 
-// Verify verifies an SLH-DSA signature.
+// Verify verifies a pure SLH-DSA signature.
 //
 // The context parameter must match what was used during signing.
 //
 // FIPS 205 Algorithm 24: slh_verify
 func (pk *PublicKey) Verify(signature, message, context []byte) bool {
-	if len(context) > maxContextLen {
+	return pk.verify(signature, message, context, 0)
+}
+
+// VerifyWithOptions verifies a pure SLH-DSA or HashSLH-DSA signature.
+//
+// opts must match what was used during signing; nil means pure SLH-DSA with
+// an empty context. If opts.Hash is not 0, message must be the digest of the
+// message under opts.Hash.
+//
+// FIPS 205 Algorithm 24 (slh_verify) and Algorithm 25 (hash_slh_verify)
+func (pk *PublicKey) VerifyWithOptions(signature, message []byte, opts *Options) bool {
+	var context []byte
+	var h crypto.Hash
+	if opts != nil {
+		context = opts.Context
+		h = opts.Hash
+	}
+	return pk.verify(signature, message, context, h)
+}
+
+func (pk *PublicKey) verify(signature, message, context []byte, h crypto.Hash) bool {
+	var buf [maxPrefixLen]byte
+	mPrefix, err := messagePrefix(&buf, context, h, message)
+	if err != nil {
 		return false
 	}
-	if len(signature) != pk.params.sigSize {
-		return false
-	}
-
-	// Build message prefix: 0x00 || len(ctx) || ctx
-	var mPrefix [maxContextLen + 2]byte
-	mPrefix[0] = 0x00 // Pure SLH-DSA
-	mPrefix[1] = byte(len(context))
-	copy(mPrefix[2:], context)
-
-	return pk.verifyInternal(signature, mPrefix[:2+len(context)], message)
+	return pk.verifyInternal(signature, mPrefix, message)
 }
 
 // verifyInternal implements the internal verification algorithm.
 // FIPS 205 Algorithm 20: slh_verify_internal
 func (pk *PublicKey) verifyInternal(sig, mPrefix, message []byte) bool {
+	if len(sig) != pk.params.sigSize {
+		return false
+	}
 	R := sig[:pk.params.n]
 	sigRest := sig[pk.params.n:]
 
