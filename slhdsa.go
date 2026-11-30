@@ -143,6 +143,16 @@ func (sk *PrivateKey) signInternal(mPrefix, message, optRand []byte) ([]byte, er
 	// Sign with hypertree
 	c.htSign(pkFors[:sk.params.n], treeIdx, leafIdx, sigRest)
 
+	// Defence in depth: never release a signature that does not verify under
+	// our own public key (e.g. after a hardware fault or memory corruption).
+	// This costs one verification, which is small next to signing. It cannot
+	// detect every fault: a corrupted subtree that is then signed correctly
+	// by the layer above still yields a verifying signature.
+	if !c.verify(sig, mPrefix, message) {
+		clear(sig)
+		return nil, errors.New("slhdsa: internal error: produced signature does not verify")
+	}
+
 	return sig, nil
 }
 
