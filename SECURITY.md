@@ -13,7 +13,6 @@ vulnerability, and do not report vulnerabilities by email.
 Helpful details to include:
 
 - the affected commit or version, and the parameter set(s);
-- the relevant part of FIPS 205, if the issue is a deviation from it;
 - a minimal reproduction (inputs, expected and actual results).
 
 ## What counts as a vulnerability
@@ -23,9 +22,9 @@ key material (including through side channels), producing signatures that
 weaken the key, and panics or excessive resource use triggered by untrusted
 input to `Verify` or the key parsing functions.
 
-A deviation from FIPS 205 that only makes the library reject valid input,
-or fail to interoperate with other implementations, is a correctness bug,
-not a vulnerability. Please report those as a regular
+Bugs that only cause the library to fail safely, such as returning an
+error, rejecting valid input, or rejecting a valid signature, are not
+vulnerabilities. Please report those as a regular
 [issue](https://github.com/KarpelesLab/slhdsa/issues).
 
 ## Supported versions
