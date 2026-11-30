@@ -127,13 +127,25 @@ func loadGzJSON(path string, v interface{}) error {
 	return json.NewDecoder(gr).Decode(v)
 }
 
+// vectorsUnavailable handles a failure to load the ACVP test vectors. They
+// are stored in git LFS, so a checkout without LFS has only pointer files.
+// Locally that skips the test; in CI (CI set to a non-empty value) it is a
+// failure, so a run can never pass without known-answer coverage.
+func vectorsUnavailable(t *testing.T, err error) {
+	t.Helper()
+	if os.Getenv("CI") != "" {
+		t.Fatalf("could not load ACVP test vectors (is git lfs enabled for this checkout?): %v", err)
+	}
+	t.Skipf("skipping: could not load ACVP test vectors; they are stored in git LFS, run `git lfs pull` to fetch them: %v", err)
+}
+
 func TestKeyGen(t *testing.T) {
 	promptPath := filepath.Join("testdata", "SLH-DSA-keyGen-FIPS205", "prompt.json.gz")
 	resultsPath := filepath.Join("testdata", "SLH-DSA-keyGen-FIPS205", "expectedResults.json.gz")
 
 	var prompt acvpFile
 	if err := loadGzJSON(promptPath, &prompt); err != nil {
-		t.Skipf("Could not load test vectors: %v", err)
+		vectorsUnavailable(t, err)
 	}
 
 	var results acvpFile
@@ -281,7 +293,7 @@ func TestSigGen(t *testing.T) {
 
 	var prompt acvpFile
 	if err := loadGzJSON(promptPath, &prompt); err != nil {
-		t.Skipf("Could not load test vectors: %v", err)
+		vectorsUnavailable(t, err)
 	}
 
 	var results acvpFile
@@ -375,7 +387,7 @@ func TestSigVer(t *testing.T) {
 
 	var prompt acvpFile
 	if err := loadGzJSON(promptPath, &prompt); err != nil {
-		t.Skipf("Could not load test vectors: %v", err)
+		vectorsUnavailable(t, err)
 	}
 
 	var results acvpFile
